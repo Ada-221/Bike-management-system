@@ -1,13 +1,33 @@
-# AI/MCP service — Week 3
+# AI/MCP service — Week 4
 
 Node 22.12+ service with KafkaJS, a JSON event projection, frozen v1 MCP tools
-and a deterministic mock planner. Tools query only the projection. There is no
+and a deterministic mock planner with optional LLM selection. Tools query only the projection. There is no
 runtime dependency on the backend API or fleet database and no REST fallback.
 
 **Shared activation is gated.** The real fleet outbox uses the
 [fleet-week3-v1 adapter](../contracts/fleet/v1/README.md). Set
 `MCP_BACKEND_EVENT_CONTRACT=fleet-week3-v1` in an isolated demo or after the
 affected owners review the contract. The Compose smoke opts in automatically.
+
+## Week 4 activation
+
+Set `MCP_WEEK4_TOPICS=true` to provision `fleet.demand` and `fleet.proposal`. Set
+`MCP_DEMAND_SOURCE=SYNTHETIC` or `REAL` to enable the planner and the audit
+publisher. The projection retains both sources and queries only the configured
+source. Supply `MCP_AREA_ZONE_MAP_JSON`, a dedicated mapped `MCP_STAGING_AREA`,
+and `MCP_AREA_CAPACITY_JSON` with a nonnegative integer for every mapped area.
+The example center and south capacities are 10 each. Use the staging geometry,
+mapping and capacity agreed for the deployment.
+
+For synthetic demand, run the `telemetry` profile with
+`TELEMETRY_SYNTHETIC_DEMAND_ENABLED=true`. Its center and target zone settings
+default to `zone_001` and `zone_002`. It starts immediately, publishes
+completed and unserved observations in the target every minute, and adds completed center
+demand plus outside-area demand at the hour boundary. The isolated smoke seeds
+the prior hour through this same publisher so it can run at any time of day.
+
+Owner handoffs, event contracts and shared activation status are tracked in
+[Week 4 dependencies](../docs/ai-mcp/week-4-dependencies.md).
 
 ## Startup
 
@@ -37,9 +57,10 @@ npm.cmd start
 ```
 
 Use a dedicated group and exactly one MCP writer per state directory. The
-service and offline rebuild acquire `writer.lock`; concurrent writers fail
-clearly. After an unclean kill, stop/verify all writers before manually removing
-that lock. Do not share a consumer group between independent projections:
+image entrypoint holds an operating-system lock for the life of the writer.
+After a process crash the lock is released automatically. Native development
+uses `writer.lock`. After an unclean native exit, verify all writers have
+stopped before removing that lock. Do not share a consumer group between independent projections:
 each projection needs all partitions, and partial assignments are rejected.
 
 ## Kafka read behavior
@@ -97,20 +118,47 @@ $query = @{ schemaVersion = '1.0'; thresholdPercent = 25; pageSize = 50; maxRead
 Invoke-RestMethod http://localhost:8083/mcp -Method Post -Headers $headers -Body (@{ jsonrpc = '2.0'; id = 'low-1'; method = 'tools/call'; params = @{ name = 'list_low_battery_vehicles'; arguments = $query }; _meta = $meta } | ConvertTo-Json -Depth 10)
 $query = @{ schemaVersion = '1.0'; areaId = 'area_center'; minimumBatteryPercent = 20; pageSize = 50; maxReadModelAgeSeconds = 300 }
 Invoke-RestMethod http://localhost:8083/mcp -Method Post -Headers $headers -Body (@{ jsonrpc = '2.0'; id = 'available-1'; method = 'tools/call'; params = @{ name = 'get_vehicle_availability_by_area'; arguments = $query }; _meta = $meta } | ConvertTo-Json -Depth 10)
-Invoke-RestMethod http://localhost:8083/api/v1/planner/runs -Method Post
+$run = Invoke-RestMethod http://localhost:8083/api/v1/planner/runs -Method Post -Headers @{ 'Idempotency-Key' = [guid]::NewGuid().ToString() }
+Invoke-RestMethod "http://localhost:8083/api/v1/planner/runs/$($run.runId)"
 Invoke-RestMethod http://localhost:8083/api/v1/proposals
 ```
 
-The mock planner reads MCP tools only. Approval/rejection records persist;
-`operationalStateChanged` always remains false. No fleet commands are published.
-Demand stays unavailable until its ownership/schema is agreed.
+Demand results use half-open request-time buckets anchored at `from` over a
+maximum seven-day window. Each requested area receives zero-filled buckets
+after catch-up. Late completions and refusals update their original request
+bucket. `area_outside` is queryable and contributes once to the staging forecast.
+
+Poll the run URL until `COMPLETED` or `FAILED`. Reuse the key with the same mode
+on retry. The planner uses all three tools from a single snapshot and the last
+complete UTC hour before execution. It creates an advisory proposal when
+eligible actions exist. Nightly runs use `MOCK` at 02:00 UTC. Once initialized,
+the scheduler recovers at most the latest missed slot. Restart marks
+interrupted runs failed and resumes queued work.
+
+Proposal review requires `operatorId` and accepts an optional comment. The
+first decision is permanent. New approvals expire after 24 hours measured from
+the snapshot time. Decision requests return `200` after Kafka acknowledgment
+or `202` when the decision is durable and delivery is pending. Poll proposal
+detail and read `Proposal-Audit-Status` for delivery. Proposals preserve
+`operationalStateChanged: false`. The REST routes are documented in
+[Fleet API](../api/fleet-api.yaml).
+
+Enable LLM selection only in an approved synthetic deployment using
+`MCP_LLM_ENABLED=true` and `MCP_LLM_SYNTHETIC_EVIDENCE_APPROVED=true`. Set
+`MCP_LLM_BASE_URL` to the HTTPS API base (including the provider's version path),
+`MCP_LLM_MODEL`, and `MCP_LLM_API_KEY`. Choose `LLM` on a manual run. Scheduled
+LLM also requires `MCP_NIGHTLY_MODE=LLM` and `MCP_NIGHTLY_LLM_ENABLED=true`.
+The model receives aggregate synthetic forecasts and eligible action references.
+The local planner keeps the exact hashed tool evidence. Selection cannot add
+vehicles or change capacity, movement, or approval rules.
 
 ## Offline rebuild
 
 Stop the writer and pause producers for a stable comparison. Back up `state.json`.
 The command first acquires the writer lock and verifies all topic log starts
 are zero, then clears only projection/cache/checkpoints/deduplication data and
-replays retained events. Proposal decisions are preserved. Group commits do not
+replays retained events, including both demand sources when demand is enabled.
+Runs, evidence, proposals and audit records are preserved. Group commits do not
 control replay. Run with the same owner-approved contract and area config.
 
 ```powershell
@@ -136,13 +184,15 @@ acceptance obligations.
 npm.cmd test
 npm.cmd run check
 # repository root: fresh project, no host port collisions, own-volume cleanup
+node ai-mcp/evaluation/run.mjs
 node scripts/compose-smoke.mjs
 ```
 
-The smoke writes evidence under `build/week3-smoke-*`. It uses real fleet REST
-and Java telemetry, a recoverable mid-trip fault, broker outage and outbox
-recovery, backend shutdown, and offline replay. It verifies that advisory
-approval persists.
+The evaluator writes `build/week5-evaluation.json`. The smoke writes evidence
+under `build/week5-smoke-*`. It exercises the Java telemetry and synthetic
+demand producers, planner eligibility before and after telemetry changes,
+advisory review, Kafka audit delivery, process restart, and offline replay.
+See the [Week 5 acceptance runbook](../docs/ai-mcp/week-5-acceptance.md).
 The old `scripts/backend-smoke.mjs` is historical Week 2 coverage, not the active
 acceptance path. See [plan](../docs/ai-mcp/week-3-implementation-plan.md) and
 [Week 3 evidence](../docs/ai-mcp/week-3-verification.md).

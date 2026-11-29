@@ -1,4 +1,4 @@
-import { IntegrityError, normalizeEvent, TOPICS, fingerprint, timeOrder } from "./events.js";
+import { DEMAND_TOPIC, IntegrityError, normalizeEvent, TOPICS, fingerprint, timeOrder } from "./events.js";
 
 export const checkpointKey = (topic, partition) => `${topic}:${partition}`;
 export const emptyProjection = () => ({ formatVersion: 1, contentRevision: 0, vehicles: {}, processed: {}, checkpoints: {}, confirmed: null });
@@ -44,12 +44,14 @@ function apply(state, e) {
   }
 }
 
-export async function createProjection({ store, clock = () => new Date(), backendContract = "" }) {
+export async function createProjection({ store, clock = () => new Date(), backendContract = "", demandEnabled = false }) {
+  const topics = demandEnabled ? [...TOPICS, DEMAND_TOPIC] : TOPICS;
   const loaded = await store.loadProjection();
   let state = loaded ?? emptyProjection();
   if (state.formatVersion !== 1 || !Number.isSafeInteger(state.contentRevision) || !state.vehicles || !state.processed || !state.checkpoints || !("confirmed" in state)) fail("Unsupported or corrupt projection format; use offline rebuild");
   // Detect accidental disk edits/corruption rather than serving unchecked data.
   if (loaded && state.checksum !== fingerprint({ ...state, checksum: undefined })) fail("Projection checksum mismatch; restore or rebuild");
+  if (!demandEnabled && Object.keys(state.checkpoints).some((key) => key.startsWith(`${DEMAND_TOPIC}:`))) fail("This state directory requires demand to remain enabled");
   let pending = Promise.resolve();
   let fatal = null, connected = false, initialized = false, caughtUp = false, connectionEpoch = 0, diagnostic = "Consumer has not caught up";
   function queue(operation) {
@@ -64,11 +66,12 @@ export async function createProjection({ store, clock = () => new Date(), backen
     state = next;
   }
   return {
+    topics,
     async process(record) {
       return queue(async () => {
         const { topic, partition, offset } = record;
         try {
-          if (!TOPICS.includes(topic) || !Number.isInteger(partition) || partition < 0 || !/^\d+$/.test(offset)) fail("Invalid topic/partition/offset");
+          if (!topics.includes(topic) || !Number.isInteger(partition) || partition < 0 || !/^\d+$/.test(offset)) fail("Invalid topic/partition/offset");
           const e = normalizeEvent(record, { backendContract });
           const key = checkpointKey(topic, partition);
           const next = structuredClone(state);
@@ -76,9 +79,19 @@ export async function createProjection({ store, clock = () => new Date(), backen
             const previous = next.processed[e.eventId];
             if (previous && previous !== e.digest) fail(`Conflicting reuse of eventId ${e.eventId}`);
             if (!previous) {
-              const before = fingerprint(next.vehicles[e.vehicleId]?.data ?? null);
-              apply(next, e); next.processed[e.eventId] = e.digest;
-              if (before !== fingerprint(next.vehicles[e.vehicleId].data)) next.contentRevision++;
+              if (e.eventType === "DemandRecorded") {
+                const observations = next.demand ??= {};
+                const { observationId, source, requestedAt, ...fields } = e.payload;
+                const identity = `${source}:${observationId}`;
+                const observation = { ...fields, observationId, source, requestedAt: timeOrder(requestedAt) + "Z" };
+                if (observations[identity] && fingerprint(observations[identity]) !== fingerprint(observation)) fail(`Conflicting reuse of demand observation ${identity}`);
+                if (!observations[identity]) { observations[identity] = observation; next.contentRevision++; }
+              } else {
+                const before = fingerprint(next.vehicles[e.vehicleId]?.data ?? null);
+                apply(next, e);
+                if (before !== fingerprint(next.vehicles[e.vehicleId].data)) next.contentRevision++;
+              }
+              next.processed[e.eventId] = e.digest;
             }
           }
           const position = (BigInt(offset) + 1n).toString();
@@ -97,7 +110,7 @@ export async function createProjection({ store, clock = () => new Date(), backen
       return queue(async () => {
         if (epoch !== connectionEpoch) return false;
         const required = new Set(bounds.map((b) => checkpointKey(b.topic, b.partition)));
-        if (TOPICS.some((topic) => !bounds.some((b) => b.topic === topic)) || Object.keys(state.checkpoints).some((k) => !required.has(k))) fail("Missing topic/partition history; restore original Kafka topics");
+        if (topics.some((topic) => !bounds.some((b) => b.topic === topic)) || Object.keys(state.checkpoints).some((k) => !required.has(k))) fail("Missing topic/partition history; restore original Kafka topics");
         for (const b of bounds) {
           const key = checkpointKey(b.topic, b.partition), next = state.checkpoints[key] ?? "0";
           // Events persisted while the broker request was in flight can be
@@ -113,6 +126,7 @@ export async function createProjection({ store, clock = () => new Date(), backen
         if (incomplete.length) { diagnostic = `Missing VehicleRegistered for ${incomplete.slice(0, 5).join(", ")}; complete fleet snapshot unavailable`; return false; }
         const next = structuredClone(state);
         next.confirmed = { asOf: clock().toISOString(), contentRevision: next.contentRevision, vehicles: Object.values(next.vehicles).map((v) => v.data).sort((a, b) => a.id.localeCompare(b.id)) };
+        if (demandEnabled) next.confirmed.demand = Object.entries(next.demand ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([, observation]) => observation);
         await persist(next);
         initialized = true; diagnostic = "Caught up";
         return true;

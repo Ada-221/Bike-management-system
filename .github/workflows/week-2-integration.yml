@@ -1,4 +1,4 @@
-name: Component and Week 3 Kafka integration
+name: Component and Week 5 Kafka integration
 on: [push, pull_request, workflow_dispatch]
 jobs:
   java:
@@ -91,4 +91,4 @@ jobs:
         if: always()
         with:
           name: combined-compose-evidence
-          path: build/week3-smoke-*
+          path: build/week5-smoke-*

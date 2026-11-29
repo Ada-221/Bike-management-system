@@ -98,6 +98,17 @@ services:
       # Private demos may select fleet-week3-v1. Shared activation follows owner review.
       MCP_BACKEND_EVENT_CONTRACT: ${MCP_BACKEND_EVENT_CONTRACT:-}
       MCP_AREA_ZONE_MAP_JSON: ${MCP_AREA_ZONE_MAP_JSON:-}
+      MCP_DEMAND_SOURCE: ${MCP_DEMAND_SOURCE:-}
+      MCP_STAGING_AREA: ${MCP_STAGING_AREA:-}
+      MCP_AREA_CAPACITY_JSON: ${MCP_AREA_CAPACITY_JSON:-}
+      MCP_NIGHTLY_MODE: ${MCP_NIGHTLY_MODE:-MOCK}
+      MCP_NIGHTLY_LLM_ENABLED: ${MCP_NIGHTLY_LLM_ENABLED:-false}
+      MCP_LLM_ENABLED: ${MCP_LLM_ENABLED:-false}
+      MCP_LLM_SYNTHETIC_EVIDENCE_APPROVED: ${MCP_LLM_SYNTHETIC_EVIDENCE_APPROVED:-false}
+      MCP_LLM_BASE_URL: ${MCP_LLM_BASE_URL:-}
+      MCP_LLM_API_KEY: ${MCP_LLM_API_KEY:-}
+      MCP_LLM_MODEL: ${MCP_LLM_MODEL:-}
+      MCP_LLM_TIMEOUT_MS: ${MCP_LLM_TIMEOUT_MS:-10000}
       MCP_STATE_DIR: /data
     volumes:
       - ai-mcp-state:/data
@@ -115,13 +126,17 @@ services:
 
   kafka-topics:
     image: apache/kafka:4.1.1
+    environment:
+      MCP_WEEK4_TOPICS: ${MCP_WEEK4_TOPICS:-false}
     depends_on:
       kafka:
         condition: service_healthy
     entrypoint: ["/bin/bash", "-ec"]
     command:
       - |
-        for topic in fleet.vehicle fleet.rental fleet.maintenance fleet.vehicle.DLT; do
+        topics="fleet.vehicle fleet.rental fleet.maintenance fleet.vehicle.DLT"
+        if [ "$$MCP_WEEK4_TOPICS" = "true" ]; then topics="$$topics fleet.demand fleet.proposal"; fi
+        for topic in $$topics; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1 --config cleanup.policy=delete --config retention.ms=-1
         done
 
@@ -132,6 +147,9 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       TELEMETRY_SIMULATOR_ENABLED: ${TELEMETRY_SIMULATOR_ENABLED:-false}
+      TELEMETRY_SYNTHETIC_DEMAND_ENABLED: ${TELEMETRY_SYNTHETIC_DEMAND_ENABLED:-false}
+      TELEMETRY_SYNTHETIC_DEMAND_CENTER_ZONE: ${TELEMETRY_SYNTHETIC_DEMAND_CENTER_ZONE:-zone_001}
+      TELEMETRY_SYNTHETIC_DEMAND_TARGET_ZONE: ${TELEMETRY_SYNTHETIC_DEMAND_TARGET_ZONE:-zone_002}
     depends_on:
       kafka:
         condition: service_healthy

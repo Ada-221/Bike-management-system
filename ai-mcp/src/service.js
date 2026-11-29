@@ -1,13 +1,12 @@
 import { createHash, randomBytes } from "node:crypto";
 export { createJsonStore } from "./store.js";
-import { toolSchemas, validate, validateProposal } from "./contract.js";
+import { toolSchemas, validate } from "./contract.js";
+import { demandByArea, demandInterval, OUTSIDE } from "./demand.js";
+import { ServiceError } from "./errors.js";
+export { ServiceError } from "./errors.js";
 
 const vehicleIdPattern = /^veh_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
 const areaIdPattern = /^area_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/;
-
-export class ServiceError extends Error {
-  constructor(code, message, retryable = false) { super(message); this.code = code; this.retryable = retryable; }
-}
 
 export function parseMap(raw, variableName) {
   if (!raw) return {};
@@ -27,7 +26,7 @@ export function validateAreaMap(areaMap) {
   if (!areaMap || Array.isArray(areaMap) || typeof areaMap !== "object") throw new Error("Area mappings must be an object");
   const zones = new Set();
   for (const [area, zone] of Object.entries(areaMap)) {
-    if (!areaIdPattern.test(area) || typeof zone !== "string" || !/^zone_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(zone)) throw new Error("Area mappings must map area_ identifiers to zone_ identifiers");
+    if (area === OUTSIDE || !areaIdPattern.test(area) || typeof zone !== "string" || !/^zone_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(zone)) throw new Error("Area mappings must map area_ identifiers to zone_ identifiers and reserve area_outside");
     if (zones.has(zone)) throw new Error("Area mappings must not map multiple areas to the same zone");
     zones.add(zone);
   }
@@ -36,7 +35,7 @@ export function areaZone(areaId, areaMap) {
   if (!Object.hasOwn(areaMap, areaId)) throw new ServiceError("UNKNOWN_AREA", "Area has no configured mapping to a backend zone");
   return areaMap[areaId];
 }
-export function createService({ snapshotProvider, areaMap = {}, store, clock = () => new Date() }) {
+export function createService({ snapshotProvider, areaMap = {}, store, clock = () => new Date(), demandSource }) {
   validateAreaMap(areaMap);
   areaMap = { ...areaMap };
   const cursors = new Map();
@@ -49,8 +48,13 @@ export function createService({ snapshotProvider, areaMap = {}, store, clock = (
     return snapshot;
   }
 
-  function page(items, args, snapshotId) {
+  function page(items, args, snapshotId, pinned) {
     const size = args.pageSize;
+    if (pinned) {
+      const offset = args.cursor ? Number(Buffer.from(args.cursor, "base64url").toString()) : 0;
+      const hasMore = offset + size < items.length;
+      return { values: items.slice(offset, offset + size), pagination: { hasMore, ...(hasMore ? { nextCursor: Buffer.from(String(offset + size)).toString("base64url") } : {}) } };
+    }
     let offset = 0;
     if (args.cursor) {
       const state = cursors.get(args.cursor);
@@ -70,36 +74,48 @@ export function createService({ snapshotProvider, areaMap = {}, store, clock = (
     return result;
   }
 
-  async function callTool(name, args) {
+  async function callTool(name, args, pinned) {
     const spec = toolSchemas.get(name);
     if (!spec) throw new ServiceError("INVALID_ARGUMENT", `Unknown MCP tool '${name}'`);
     const inputErrors = validate(args, spec.input);
     if (inputErrors.length) return { schemaVersion: "1.0", readModelAsOf: null, error: { code: "INVALID_ARGUMENT", message: inputErrors.slice(0, 3).join("; ").slice(0, 500), retryable: false } };
     try {
-      if (name === "get_demand_by_area") throw new ServiceError("READ_MODEL_UNAVAILABLE", "Demand source is not configured while event ownership and payload remain open", true);
-      const { asOf, vehicles, contentRevision } = await loadState();
-      const ageSeconds = Math.max(0, Math.floor((clock().getTime() - Date.parse(asOf)) / 1000));
-      if (clock().getTime() - Date.parse(asOf) > args.maxReadModelAgeSeconds * 1000) throw new ServiceError("STALE_READ_MODEL", "Kafka read model exceeds the requested maximum age", true);
-      const snapshotId = createHash("sha256").update(JSON.stringify({ name, args: Object.fromEntries(Object.entries(args).filter(([key]) => key !== "cursor").sort(([a], [b]) => a.localeCompare(b))), vehicles, contentRevision, areaMap })).digest("hex");
+      const isDemand = name === "get_demand_by_area";
+      if (isDemand && !demandSource) throw new ServiceError("READ_MODEL_UNAVAILABLE", "Demand source is not configured", true);
+      const interval = isDemand ? demandInterval(args) : null;
+      if (isDemand) for (const area of args.areaIds) if (area !== OUTSIDE) areaZone(area, areaMap);
+      const { asOf, vehicles, contentRevision, demand } = pinned?.snapshot ?? await loadState();
+      const ageMs = (pinned?.now ?? clock().getTime()) - Date.parse(asOf);
+      const ageSeconds = Math.max(0, Math.floor(ageMs / 1000));
+      if (ageMs > args.maxReadModelAgeSeconds * 1000) throw new ServiceError("STALE_READ_MODEL", "Kafka read model exceeds the requested maximum age", true);
+      const identity = isDemand ? { demand: demand?.filter((item) => item.source === demandSource), demandSource } : { vehicles, contentRevision };
+      const snapshotId = pinned ? null : createHash("sha256").update(JSON.stringify({ name, args: Object.fromEntries(Object.entries(args).filter(([key]) => key !== "cursor").sort(([a], [b]) => a.localeCompare(b))), areaMap, ...identity })).digest("hex");
+      const freshness = { status: "FRESH", ageSeconds, maxAgeSeconds: args.maxReadModelAgeSeconds };
+      const compareIds = (a, b) => pinned ? (a < b ? -1 : a > b ? 1 : 0) : a.localeCompare(b);
       let result;
-      if (name === "list_low_battery_vehicles") {
+      if (isDemand) {
+        if (!Array.isArray(demand)) throw new ServiceError("READ_MODEL_UNAVAILABLE", "Demand projection has not caught up", true);
+        const selected = demandByArea(demand, demandSource, args, areaMap, interval);
+        const selectedPage = page(selected, args, snapshotId, pinned);
+        result = { schemaVersion: "1.0", readModelAsOf: asOf, freshness, from: args.from, to: args.to, bucketMinutes: args.bucketMinutes, areas: selectedPage.values, pagination: selectedPage.pagination };
+      } else if (name === "list_low_battery_vehicles") {
         const candidates = vehicles.filter((v) => v.batteryPercent <= args.thresholdPercent);
         const selected = candidates.map((v) => {
           const areas = Object.entries(areaMap).filter(([, zoneId]) => zoneId === v.zoneId).map(([areaId]) => areaId);
-          if (v.zoneId !== null && (areas.length !== 1 || !areaIdPattern.test(areas[0] ?? ""))) throw new ServiceError("READ_MODEL_UNAVAILABLE", `Low-battery vehicle '${v.id}' has no unique configured area mapping`, true);
+          if (!pinned && v.zoneId !== null && areas.length !== 1) throw new ServiceError("READ_MODEL_UNAVAILABLE", `Low-battery vehicle '${v.id}' has no unique configured area mapping`, true);
           if (!vehicleIdPattern.test(v.id ?? "")) throw new ServiceError("READ_MODEL_UNAVAILABLE", `Vehicle '${v.id}' has no configured public vehicle ID`, true);
           return { vehicleId: v.id, areaId: areas[0] ?? null, batteryPercent: v.batteryPercent, operationalStatus: statusForMcp(v.status), batteryMeasuredAt: v.lastBatteryAt };
         })
-          .sort((a, b) => a.batteryPercent - b.batteryPercent || a.vehicleId.localeCompare(b.vehicleId));
-        const selectedPage = page(selected, args, snapshotId);
-        result = { schemaVersion: "1.0", readModelAsOf: asOf, freshness: { status: "FRESH", ageSeconds, maxAgeSeconds: args.maxReadModelAgeSeconds }, vehicles: selectedPage.values, pagination: selectedPage.pagination };
+          .sort((a, b) => a.batteryPercent - b.batteryPercent || compareIds(a.vehicleId, b.vehicleId));
+        const selectedPage = page(selected, args, snapshotId, pinned);
+        result = { schemaVersion: "1.0", readModelAsOf: asOf, freshness, vehicles: selectedPage.values, pagination: selectedPage.pagination };
       } else {
         const zoneId = areaZone(args.areaId, areaMap);
         const selected = vehicles.filter((v) => v.zoneId === zoneId && v.status === "AVAILABLE" && (args.minimumBatteryPercent === undefined || v.batteryPercent >= args.minimumBatteryPercent))
-          .sort((a, b) => a.id.localeCompare(b.id));
+          .sort((a, b) => compareIds(a.id, b.id));
         if (selected.some((v) => !vehicleIdPattern.test(v.id ?? ""))) throw new ServiceError("READ_MODEL_UNAVAILABLE", "An available vehicle is missing its configured public vehicle ID", true);
-        const selectedPage = page(selected, args, snapshotId);
-        result = { schemaVersion: "1.0", readModelAsOf: asOf, freshness: { status: "FRESH", ageSeconds, maxAgeSeconds: args.maxReadModelAgeSeconds }, areaId: args.areaId, availableCount: selected.length,
+        const selectedPage = page(selected, args, snapshotId, pinned);
+        result = { schemaVersion: "1.0", readModelAsOf: asOf, freshness, areaId: args.areaId, availableCount: selected.length,
           vehicles: selectedPage.values.map((v) => ({ vehicleId: v.id, batteryPercent: v.batteryPercent, batteryMeasuredAt: v.lastBatteryAt, location: { latitude: v.latitude, longitude: v.longitude }, locationMeasuredAt: v.lastLocationAt, availableSince: null })), pagination: selectedPage.pagination };
       }
       const outputErrors = validate(result, spec.output);
@@ -114,56 +130,5 @@ export function createService({ snapshotProvider, areaMap = {}, store, clock = (
     }
   }
 
-  async function createProposal() {
-    const toolArgs = { schemaVersion: "1.0", thresholdPercent: 29, pageSize: 100, maxReadModelAgeSeconds: 300 };
-    const results = [];
-    const candidates = [];
-    let cursor;
-    do {
-      const result = await callTool("list_low_battery_vehicles", { ...toolArgs, ...(cursor ? { cursor } : {}) });
-      if (result.error) throw new ServiceError(result.error.code, result.error.message, result.error.retryable);
-      results.push(result);
-      candidates.push(...result.vehicles.filter((v) => v.operationalStatus === "AVAILABLE" && v.areaId !== null)
-        .map((v) => ({ ...v, readModelAsOf: result.readModelAsOf })));
-      cursor = result.pagination.nextCursor;
-    } while (cursor && candidates.length < 5);
-    const asOf = results[0].readModelAsOf;
-    if (!candidates.length) throw new ServiceError("NO_ACTIONS", "No available vehicles under 30 percent battery; no proposal was created");
-    const now = clock().toISOString();
-    const chosen = candidates.slice(0, 5);
-    const sources = results.map((result) => ({ toolName: "list_low_battery_vehicles", readModelAsOf: result.readModelAsOf, resultSha256: createHash("sha256").update(JSON.stringify(result)).digest("hex") }));
-    const resultSha256 = createHash("sha256").update(JSON.stringify(sources)).digest("hex");
-    const identitySeed = `${asOf}:${resultSha256}:mock-planner-v1`;
-    const digest = (value) => createHash("sha256").update(value).digest("hex");
-    const correlationId = `corr_${digest(`correlation:${identitySeed}`).slice(0, 24)}`;
-    const runId = `run_${digest(`run:${identitySeed}`).slice(0, 24)}`;
-    const proposalId = `proposal_${digest(`proposal:${identitySeed}`).slice(0, 24)}`;
-    const actions = chosen.map((v) => ({ actionId: `action_${digest(`action:${proposalId}:${v.vehicleId}`).slice(0, 12)}`, type: "CHARGE", priority: v.batteryPercent <= 10 ? "HIGH" : "MEDIUM", vehicleId: v.vehicleId, currentAreaId: v.areaId, targetBatteryPercent: 80,
-      rationale: `Available vehicle has ${v.batteryPercent}% battery in its mapped area. Charging is a recommendation for operator review.`,
-      sourceEvidence: [{ toolName: "list_low_battery_vehicles", readModelAsOf: v.readModelAsOf, vehicleIds: [v.vehicleId], observation: `MCP low-battery tool reports ${v.batteryPercent}% battery and AVAILABLE status.` }], warnings: [] }));
-    const proposal = { schemaVersion: "1.0", proposalId, runId, createdAt: now, status: "PENDING_APPROVAL", effectPolicy: "HUMAN_APPROVAL_REQUIRED", operationalStateChanged: false,
-      snapshot: { snapshotId: `snapshot_${createHash("sha256").update(`${asOf}:${resultSha256}`).digest("hex").slice(0, 24)}`, readModelAsOf: asOf, sources },
-      planner: { plannerVersion: "1.0.0", mode: "DETERMINISTIC_MOCK", modelProvider: "local", modelId: "deterministic-mock-v1", temperature: 0, seed: 1 }, actions,
-      audit: { correlationId, createdBy: "ai-planner", promptTemplateVersion: "1.0", outputSha256: "0".repeat(64), validation: { schema: "PASSED", knownIdGrounding: "PASSED", hardRules: "PASSED", approvalSafety: "PASSED" } }, approval: { required: true } };
-    if (validateProposal(proposal).length) throw new ServiceError("INTERNAL_ERROR", `Mock planner produced an invalid proposal: ${validateProposal(proposal)[0]}`);
-    const canonicalProposal = structuredClone(proposal);
-    canonicalProposal.audit.outputSha256 = "";
-    proposal.audit.outputSha256 = digest(JSON.stringify(canonicalProposal));
-    if (validateProposal(proposal).length) throw new ServiceError("INTERNAL_ERROR", "Proposal failed schema validation");
-    await store.saveProposal(proposal);
-    return proposal;
-  }
-
-  async function decideProposal(proposalId, outcome, operatorId, comment) {
-    const proposal = await store.getProposal(proposalId);
-    if (!proposal) return null;
-    if (proposal.status !== "PENDING_APPROVAL") return proposal.status === outcome ? proposal : { conflict: true };
-    const decidedAt = clock().toISOString();
-    const updated = { ...proposal, status: outcome, operationalStateChanged: false, approval: { required: true, decision: { outcome, operatorId, decidedAt, ...(comment ? { comment } : {}) } } };
-    if (validateProposal(updated).length) throw new ServiceError("INVALID_ARGUMENT", "Decision does not conform to the proposal contract");
-    await store.saveProposal(updated);
-    return updated;
-  }
-
-  return { callTool, createProposal, decideProposal, getProposal: (id) => store.getProposal(id), listProposals: () => store.listProposals(), loadState, readiness: () => snapshotProvider.readiness() };
+  return { callTool, listProposals: () => store.listProposals(), loadState, readiness: () => snapshotProvider.readiness() };
 }

@@ -6,7 +6,7 @@ info:
     **Draft contract v0.1 (Week 1). Owner: Person 1.**
     Used by the Android app (Person 4), the dashboard (Person 3), and the AI planner (Person 5).
 
-    ## Conventions
+    ## Fleet backend conventions
     - Base path is `/api/v1`. JSON everywhere except the SSE stream.
     - All IDs are prefixed strings (`veh_001`, `zone_001`, `rnt_001`, `mnt_001`, `evt_001`). All timestamps are ISO-8601 in **UTC** (e.g. `2026-11-09T08:30:00Z`).
     - Clients may send an `X-Correlation-Id` header on any request. The server echoes it back
@@ -22,9 +22,9 @@ info:
 
     ## Ownership
     Everything is implemented by `fleet-management-service` (port 8080) **except** the
-    *Proposals* and *Planner* tags, which are implemented by `ai-planner` (port 8082,
-    owner Person 5) and shown here so the dashboard team has one contract to read.
-    Those two sections are **marked draft** until Person 5 confirms them.
+    *Proposals* and *Planner* tags, which are implemented by `ai-mcp-service` (port 8083,
+    owner Person 5). These routes use `PlannerError` for request failures.
+    The proposal list is an unpaginated array.
 
     ## Mock server for teammates
     `npx @stoplight/prism-cli mock api/fleet-api.yaml` serves fake responses built from the
@@ -41,9 +41,9 @@ tags:
   - name: Maintenance
   - name: Fleet
   - name: Proposals
-    description: Owned by ai-planner (Person 5). DRAFT, to be confirmed.
+    description: Owned by ai-mcp-service (Person 5).
   - name: Planner
-    description: Owned by ai-planner (Person 5). DRAFT, to be confirmed.
+    description: Owned by ai-mcp-service (Person 5).
 
 paths:
   # ---------------------------------------------------------------- Health
@@ -566,172 +566,138 @@ paths:
 
   # ------------------------------------------------------------- Proposals
   /proposals:
-    servers:
-      - url: http://localhost:8082/api/v1
-        description: ai-planner (local Docker Compose)
+    servers: [{url: 'http://localhost:8083/api/v1'}]
     get:
       tags: [Proposals]
-      operationId: listProposals
-      summary: List AI proposals (DRAFT, owned by ai-planner)
-      parameters:
-        - name: status
-          in: query
-          schema:
-            $ref: '#/components/schemas/ProposalStatus'
-        - $ref: '#/components/parameters/Limit'
+      summary: List proposals
       responses:
         '200':
-          description: Proposals, newest first
+          description: Proposals ordered by creation time descending
           content:
             application/json:
               schema:
                 type: array
-                items:
-                  $ref: '#/components/schemas/Proposal'
-
+                items: {$ref: '#/components/schemas/Proposal'}
   /proposals/{proposalId}:
-    servers:
-      - url: http://localhost:8082/api/v1
-        description: ai-planner (local Docker Compose)
+    servers: [{url: 'http://localhost:8083/api/v1'}]
     parameters:
       - $ref: '#/components/parameters/ProposalId'
     get:
       tags: [Proposals]
-      operationId: getProposal
-      summary: Get one proposal (DRAFT, owned by ai-planner)
+      summary: Read a proposal and its current audit delivery status
       responses:
         '200':
-          description: The proposal
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Proposal'
+          $ref: '#/components/responses/ProposalRead'
         '404':
-          $ref: '#/components/responses/NotFound'
-
+          $ref: '#/components/responses/PlannerError'
   /proposals/{proposalId}/approve:
-    servers:
-      - url: http://localhost:8082/api/v1
-        description: ai-planner (local Docker Compose)
+    servers: [{url: 'http://localhost:8083/api/v1'}]
     parameters:
       - $ref: '#/components/parameters/ProposalId'
     post:
       tags: [Proposals]
-      operationId: approveProposal
-      summary: Approve a proposal (DRAFT, owned by ai-planner)
-      description: |
-        Only an operator can do this. Publishes `RebalancingProposalApproved`; the fleet
-        service reacts to that event. Idempotent: approving an already approved proposal
-        returns it unchanged. Approving a rejected proposal gives `409 PROPOSAL_ALREADY_DECIDED`.
+      summary: Approve a proposal for advisory review
+      description: The first decision is permanent. Same-outcome retries preserve the original decision. New approvals expire at 24 hours from snapshot.readModelAsOf. Conflicts use PROPOSAL_ALREADY_DECIDED or PROPOSAL_EXPIRED.
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProposalDecision'
+        $ref: '#/components/requestBodies/ProposalDecision'
       responses:
         '200':
-          description: Approved proposal
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Proposal'
+          $ref: '#/components/responses/ProposalConfirmed'
+        '202':
+          $ref: '#/components/responses/ProposalPending'
+        '400':
+          $ref: '#/components/responses/PlannerError'
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: '#/components/responses/PlannerError'
         '409':
-          description: Already rejected (`PROPOSAL_ALREADY_DECIDED`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
+          $ref: '#/components/responses/PlannerError'
   /proposals/{proposalId}/reject:
-    servers:
-      - url: http://localhost:8082/api/v1
-        description: ai-planner (local Docker Compose)
+    servers: [{url: 'http://localhost:8083/api/v1'}]
     parameters:
       - $ref: '#/components/parameters/ProposalId'
     post:
       tags: [Proposals]
-      operationId: rejectProposal
-      summary: Reject a proposal (DRAFT, owned by ai-planner)
-      description: |
-        Publishes `RebalancingProposalRejected`. Idempotent in the same way as approve.
-        Rejecting an approved proposal gives `409 PROPOSAL_ALREADY_DECIDED`.
+      summary: Reject a proposal
+      description: Rejection is available after the approval deadline. Same-outcome retries preserve the original decision. An opposite decision returns PROPOSAL_ALREADY_DECIDED.
       requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProposalDecision'
+        $ref: '#/components/requestBodies/ProposalDecision'
       responses:
         '200':
-          description: Rejected proposal
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Proposal'
+          $ref: '#/components/responses/ProposalConfirmed'
+        '202':
+          $ref: '#/components/responses/ProposalPending'
+        '400':
+          $ref: '#/components/responses/PlannerError'
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: '#/components/responses/PlannerError'
         '409':
-          description: Already approved (`PROPOSAL_ALREADY_DECIDED`)
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-
-  # --------------------------------------------------------------- Planner
+          $ref: '#/components/responses/PlannerError'
   /planner/runs:
-    servers:
-      - url: http://localhost:8082/api/v1
-        description: ai-planner (local Docker Compose)
+    servers: [{url: 'http://localhost:8083/api/v1'}]
     post:
       tags: [Planner]
-      operationId: triggerPlannerRun
-      summary: Trigger a planning run for demonstrations (DRAFT, owned by ai-planner)
-      description: |
-        Starts a run in the background and returns immediately. Poll
-        `GET /planner/runs/{runId}` until the status is `COMPLETED` or `FAILED`.
-        `MOCK` mode (default) needs no external LLM.
+      summary: Queue a durable planner run
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Reuse the key with the original mode to get the same run. A different mode returns IDEMPOTENCY_CONFLICT.
+          schema: {type: string, minLength: 1, maxLength: 200, pattern: '^(?!.*,)[!-~]+$'}
       requestBody:
-        required: false
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/PlannerRunRequest'
+              type: object
+              additionalProperties: false
+              properties:
+                mode: {type: string, enum: [MOCK, LLM], default: MOCK}
       responses:
         '202':
-          description: Run accepted
+          description: Durable run record
+          headers:
+            Location:
+              schema: {type: string}
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/PlannerRun'
-
+              schema: {$ref: '#/components/schemas/PlannerRun'}
+        '400':
+          $ref: '#/components/responses/PlannerError'
+        '409':
+          $ref: '#/components/responses/PlannerError'
+        '503':
+          $ref: '#/components/responses/PlannerError'
   /planner/runs/{runId}:
-    servers:
-      - url: http://localhost:8082/api/v1
-        description: ai-planner (local Docker Compose)
+    servers: [{url: 'http://localhost:8083/api/v1'}]
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/PlannerRunId'}
     get:
       tags: [Planner]
-      operationId: getPlannerRun
-      summary: Get a planner run (DRAFT, owned by ai-planner)
-      parameters:
-        - name: runId
-          in: path
-          required: true
-          schema:
-            $ref: '#/components/schemas/PlannerRunId'
+      summary: Poll a planner run
       responses:
         '200':
-          description: The run
+          description: Current run state with any proposal IDs and typed failure
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/PlannerRun'
+              schema: {$ref: '#/components/schemas/PlannerRun'}
         '404':
-          $ref: '#/components/responses/NotFound'
+          $ref: '#/components/responses/PlannerError'
 
 components:
+  requestBodies:
+    ProposalDecision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [operatorId]
+            properties:
+              operatorId: {type: string, pattern: '^operator_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$'}
+              comment: {type: string, minLength: 1, maxLength: 1000, pattern: '\S'}
   # ----------------------------------------------------------- Parameters
   parameters:
     VehicleId:
@@ -774,6 +740,35 @@ components:
 
   # ------------------------------------------------------------ Responses
   responses:
+    PlannerError:
+      description: Planner or proposal request failure
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/PlannerError'}
+    ProposalRead:
+      description: Current proposal document
+      headers:
+        Proposal-Audit-Status:
+          schema: {type: string, enum: [PENDING, CONFIRMED]}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Proposal'}
+    ProposalConfirmed:
+      description: Decision persisted and audit acknowledged by Kafka
+      headers:
+        Proposal-Audit-Status:
+          schema: {type: string, enum: [CONFIRMED]}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Proposal'}
+    ProposalPending:
+      description: Decision persisted and audit delivery pending. Poll proposal detail.
+      headers:
+        Proposal-Audit-Status:
+          schema: {type: string, enum: [PENDING]}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Proposal'}
     BadRequest:
       description: Malformed or invalid input (`VALIDATION_ERROR`)
       content:
@@ -820,8 +815,8 @@ components:
       example: mnt_001
     ProposalId:
       type: string
-      pattern: '^prop_[A-Za-z0-9_-]+$'
-      example: prop_001
+      pattern: '^proposal_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$'
+      example: proposal_example_001
     PlannerRunId:
       type: string
       pattern: '^run_[A-Za-z0-9_-]+$'
@@ -1250,144 +1245,339 @@ components:
             rented: 0
             maintenanceRequired: 1
 
-    # ---- DRAFT: owned by ai-planner (Person 5), to be confirmed ----------
-    ProposalStatus:
-      type: string
-      enum: [PENDING, APPROVED, REJECTED]
-
-    ProposalAction:
+    PlannerError:
       type: object
-      required: [type, vehicleId]
+      required: [code, message]
       properties:
-        type:
-          type: string
-          enum: [CHARGE, MOVE]
-        vehicleId:
-          $ref: '#/components/schemas/VehicleId'
-        fromZoneId:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ZoneId'
-        toZoneId:
-          nullable: true
-          allOf:
-            - $ref: '#/components/schemas/ZoneId'
-        reason:
-          type: string
-
-    Proposal:
-      type: object
-      description: DRAFT. Shape to be confirmed by Person 5.
-      required: [id, plannerRunId, status, actions, createdAt]
-      properties:
-        id:
-          $ref: '#/components/schemas/ProposalId'
-        plannerRunId:
-          $ref: '#/components/schemas/PlannerRunId'
-        status:
-          $ref: '#/components/schemas/ProposalStatus'
-        summary:
-          type: string
-          description: Short explanation shown to the operator.
-        actions:
-          type: array
-          items:
-            $ref: '#/components/schemas/ProposalAction'
-        inputDataVersion:
-          type: string
-          description: Which read-model snapshot the planner used (for traceability).
-        modelId:
-          type: string
-          description: LLM name, or `mock` in mock mode.
-        createdAt:
-          type: string
-          format: date-time
-        decidedAt:
-          type: string
-          format: date-time
-          nullable: true
-        decidedBy:
-          type: string
-          nullable: true
-        decisionComment:
-          type: string
-          nullable: true
-      example:
-        id: prop_001
-        plannerRunId: run_001
-        status: PENDING
-        summary: Move 2 scooters to Campus and charge 1 low-battery bike.
-        actions:
-          - type: CHARGE
-            vehicleId: veh_011
-            reason: Battery is 8 percent
-          - type: MOVE
-            vehicleId: veh_007
-            fromZoneId: zone_002
-            toZoneId: zone_001
-            reason: Campus has high morning demand and only 3 available vehicles
-        inputDataVersion: readmodel-2026-11-09T08:00:00Z
-        modelId: mock
-        createdAt: '2026-11-09T08:00:05Z'
-        decidedAt: null
-        decidedBy: null
-        decisionComment: null
-
-    ProposalDecision:
-      type: object
-      required: [operatorId]
-      properties:
-        operatorId:
-          type: string
-          description: Who decided (free text, no authentication in this version).
-        comment:
-          type: string
-          maxLength: 500
-      example:
-        operatorId: operator-1
-        comment: Looks reasonable
-
-    PlannerRunRequest:
-      type: object
-      properties:
-        mode:
-          type: string
-          enum: [MOCK, LLM]
-          default: MOCK
-      example:
-        mode: MOCK
-
+        code: {type: string}
+        message: {type: string}
     PlannerRun:
       type: object
-      required: [id, status, mode, startedAt]
+      required: [runId, correlationId, mode, status, queuedAt, startedAt, finishedAt, proposalIds, error]
       properties:
-        id:
-          $ref: '#/components/schemas/PlannerRunId'
-        status:
-          type: string
-          enum: [RUNNING, COMPLETED, FAILED]
-        mode:
-          type: string
-          enum: [MOCK, LLM]
-        startedAt:
-          type: string
-          format: date-time
-        finishedAt:
-          type: string
-          format: date-time
-          nullable: true
+        runId: {$ref: '#/components/schemas/PlannerRunId'}
+        correlationId: {type: string}
+        mode: {type: string, enum: [MOCK, LLM]}
+        status: {type: string, enum: [QUEUED, RUNNING, COMPLETED, FAILED]}
+        queuedAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time, nullable: true}
+        finishedAt: {type: string, format: date-time, nullable: true}
+        scheduledFor: {type: string, format: date-time}
         proposalIds:
           type: array
-          items:
-            $ref: '#/components/schemas/ProposalId'
-        errorMessage:
-          type: string
+          items: {$ref: '#/components/schemas/ProposalId'}
+        error:
+          type: object
           nullable: true
-      example:
-        id: run_001
-        status: RUNNING
-        mode: MOCK
-        startedAt: '2026-11-09T08:00:00Z'
-        finishedAt: null
-        proposalIds: []
-        errorMessage: null
+          required: [code, message, retryable]
+          properties:
+            code:
+              type: string
+              enum: [RUN_INTERRUPTED, READ_MODEL_UNAVAILABLE, STALE_READ_MODEL, MODEL_DISABLED, MODEL_TIMEOUT, MODEL_PROVIDER_ERROR, MODEL_OUTPUT_INVALID, INTERNAL_ERROR, INVALID_ARGUMENT, UNKNOWN_AREA, CURSOR_EXPIRED]
+            message: {type: string}
+            retryable: {type: boolean}
+    Proposal:
+      type: "object"
+      additionalProperties: false
+      required: ["schemaVersion","proposalId","runId","createdAt","status","effectPolicy","operationalStateChanged","snapshot","planner","actions","audit","approval"]
+      properties:
+        schemaVersion:
+          type: string
+          enum: ["1.0"]
+        proposalId:
+          $ref: "#/components/schemas/AiProposalProposalId"
+        runId:
+          type: "string"
+          pattern: "^run_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$"
+        createdAt:
+          $ref: "#/components/schemas/AiProposalUtcTimestamp"
+        status:
+          type: string
+          enum: ["PENDING_APPROVAL","APPROVED","REJECTED"]
+        effectPolicy:
+          type: string
+          enum: ["HUMAN_APPROVAL_REQUIRED"]
+        operationalStateChanged:
+          type: boolean
+          enum: [false]
+          description: "A proposal record is advisory and never directly mutates fleet state, including after approval."
+        snapshot:
+          $ref: "#/components/schemas/AiProposalSnapshot"
+        planner:
+          $ref: "#/components/schemas/AiProposalPlanner"
+        actions:
+          type: "array"
+          minItems: 1
+          maxItems: 100
+          items:
+            oneOf: [{"$ref":"#/components/schemas/AiProposalChargingAction"},{"$ref":"#/components/schemas/AiProposalRedistributionAction"}]
+        audit:
+          $ref: "#/components/schemas/AiProposalAudit"
+        approval:
+          $ref: "#/components/schemas/AiProposalApproval"
+      description: Frozen AI/MCP v1 proposal
+      oneOf:
+        - properties:
+            status: {enum: [PENDING_APPROVAL]}
+            approval:
+              not: {required: [decision]}
+        - properties:
+            status: {enum: [APPROVED]}
+            approval:
+              required: [decision]
+              properties:
+                decision:
+                  properties:
+                    outcome: {enum: [APPROVED]}
+        - properties:
+            status: {enum: [REJECTED]}
+            approval:
+              required: [decision]
+              properties:
+                decision:
+                  properties:
+                    outcome: {enum: [REJECTED]}
+    AiProposalUtcTimestamp:
+      type: "string"
+      format: "date-time"
+      pattern: "Z$"
+    AiProposalProposalId:
+      type: "string"
+      pattern: "^proposal_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$"
+    AiProposalVehicleId:
+      type: "string"
+      pattern: "^veh_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$"
+    AiProposalAreaId:
+      type: "string"
+      pattern: "^area_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$"
+    AiProposalSha256:
+      type: "string"
+      pattern: "^[a-f0-9]{64}$"
+    AiProposalSource:
+      type: "object"
+      additionalProperties: false
+      required: ["toolName","readModelAsOf","resultSha256"]
+      properties:
+        toolName:
+          type: string
+          enum: ["list_low_battery_vehicles","get_vehicle_availability_by_area","get_demand_by_area"]
+        readModelAsOf:
+          $ref: "#/components/schemas/AiProposalUtcTimestamp"
+        resultSha256:
+          $ref: "#/components/schemas/AiProposalSha256"
+    AiProposalSnapshot:
+      type: "object"
+      additionalProperties: false
+      required: ["snapshotId","readModelAsOf","sources"]
+      properties:
+        snapshotId:
+          type: "string"
+          pattern: "^snapshot_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$"
+        readModelAsOf:
+          $ref: "#/components/schemas/AiProposalUtcTimestamp"
+        sources:
+          type: "array"
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/AiProposalSource"
+    AiProposalPlanner:
+      type: "object"
+      additionalProperties: false
+      required: ["plannerVersion","mode","modelProvider","modelId","temperature"]
+      properties:
+        plannerVersion:
+          type: "string"
+          pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        mode:
+          type: string
+          enum: ["DETERMINISTIC_MOCK","LLM"]
+        modelProvider:
+          type: "string"
+          minLength: 1
+          maxLength: 100
+        modelId:
+          type: "string"
+          minLength: 1
+          maxLength: 200
+        temperature:
+          type: "number"
+          minimum: 0
+          maximum: 2
+        seed:
+          type: "integer"
+          minimum: 0
+      oneOf:
+        - required: [seed]
+          properties:
+            mode: {enum: [DETERMINISTIC_MOCK]}
+            temperature: {enum: [0]}
+        - properties:
+            mode: {enum: [LLM]}
+    AiProposalEvidence:
+      type: "object"
+      additionalProperties: false
+      required: ["toolName","readModelAsOf"]
+      properties:
+        toolName:
+          type: string
+          enum: ["list_low_battery_vehicles","get_vehicle_availability_by_area","get_demand_by_area"]
+        readModelAsOf:
+          $ref: "#/components/schemas/AiProposalUtcTimestamp"
+        vehicleIds:
+          type: "array"
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/AiProposalVehicleId"
+        areaIds:
+          type: "array"
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/AiProposalAreaId"
+        observation:
+          type: "string"
+          minLength: 1
+          maxLength: 500
+      anyOf: [{"properties":{"vehicleIds":{}},"required":["vehicleIds"]},{"properties":{"areaIds":{}},"required":["areaIds"]}]
+    AiProposalChargingAction:
+      type: "object"
+      additionalProperties: false
+      required: ["actionId","type","priority","vehicleId","currentAreaId","targetBatteryPercent","rationale","sourceEvidence","warnings"]
+      properties:
+        actionId:
+          type: "string"
+          pattern: "^action_[A-Za-z0-9][A-Za-z0-9_-]{5,63}$"
+        type:
+          enum: ["CHARGE"]
+        priority:
+          type: string
+          enum: ["LOW","MEDIUM","HIGH","CRITICAL"]
+        vehicleId:
+          $ref: "#/components/schemas/AiProposalVehicleId"
+        currentAreaId:
+          $ref: "#/components/schemas/AiProposalAreaId"
+        targetBatteryPercent:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+        rationale:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+        sourceEvidence:
+          type: "array"
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/AiProposalEvidence"
+        warnings:
+          type: "array"
+          maxItems: 20
+          items:
+            type: "string"
+            minLength: 1
+            maxLength: 300
+    AiProposalRedistributionAction:
+      type: "object"
+      additionalProperties: false
+      description: The planner requires different source and target area IDs.
+      required: ["actionId","type","priority","vehicleIds","sourceAreaId","targetAreaId","rationale","sourceEvidence","warnings"]
+      properties:
+        actionId:
+          type: "string"
+          pattern: "^action_[A-Za-z0-9][A-Za-z0-9_-]{5,63}$"
+        type:
+          enum: ["REDISTRIBUTE"]
+        priority:
+          type: string
+          enum: ["LOW","MEDIUM","HIGH","CRITICAL"]
+        vehicleIds:
+          type: "array"
+          minItems: 1
+          maxItems: 25
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/AiProposalVehicleId"
+        sourceAreaId:
+          $ref: "#/components/schemas/AiProposalAreaId"
+        targetAreaId:
+          $ref: "#/components/schemas/AiProposalAreaId"
+        rationale:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+        sourceEvidence:
+          type: "array"
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/AiProposalEvidence"
+        warnings:
+          type: "array"
+          maxItems: 20
+          items:
+            type: "string"
+            minLength: 1
+            maxLength: 300
+    AiProposalAudit:
+      type: "object"
+      additionalProperties: false
+      required: ["correlationId","createdBy","promptTemplateVersion","outputSha256","validation"]
+      properties:
+        correlationId:
+          type: "string"
+          pattern: "^corr_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$"
+        createdBy:
+          type: string
+          enum: ["ai-planner"]
+        promptTemplateVersion:
+          type: "string"
+          pattern: "^[0-9]+\\.[0-9]+$"
+        outputSha256:
+          $ref: "#/components/schemas/AiProposalSha256"
+        validation:
+          type: "object"
+          additionalProperties: false
+          required: ["schema","knownIdGrounding","hardRules","approvalSafety"]
+          properties:
+            schema:
+              type: string
+              enum: ["PASSED"]
+            knownIdGrounding:
+              type: string
+              enum: ["PASSED"]
+            hardRules:
+              type: string
+              enum: ["PASSED"]
+            approvalSafety:
+              type: string
+              enum: ["PASSED"]
+    AiProposalDecision:
+      type: "object"
+      additionalProperties: false
+      required: ["outcome","operatorId","decidedAt"]
+      properties:
+        outcome:
+          type: string
+          enum: ["APPROVED","REJECTED"]
+        operatorId:
+          type: "string"
+          pattern: "^operator_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$"
+        decidedAt:
+          $ref: "#/components/schemas/AiProposalUtcTimestamp"
+        comment:
+          type: "string"
+          minLength: 1
+          maxLength: 1000
+    AiProposalApproval:
+      type: "object"
+      additionalProperties: false
+      required: ["required"]
+      properties:
+        required:
+          type: boolean
+          enum: [true]
+        decision:
+          $ref: "#/components/schemas/AiProposalDecision"

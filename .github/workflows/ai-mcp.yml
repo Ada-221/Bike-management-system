@@ -44,4 +44,10 @@ jobs:
         working-directory: ai-mcp
       - run: npm run check
         working-directory: ai-mcp
+      - run: node ai-mcp/evaluation/run.mjs build/week5-evaluation.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: week5-mock-evaluation
+          path: build/week5-evaluation.json
       - run: docker build -f ai-mcp/Dockerfile -t cebp-ai-mcp:ci .

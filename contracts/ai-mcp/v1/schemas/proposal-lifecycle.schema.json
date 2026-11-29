@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cebp.example/schemas/ai-mcp/v1/proposal-lifecycle.schema.json",
+  "title": "Proposal lifecycle Kafka value",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "eventType", "eventId", "producer", "proposalId", "runId", "correlationId", "status", "createdAt", "reconstructed"],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "eventType": { "enum": ["RebalancingProposalCreated", "RebalancingProposalApproved", "RebalancingProposalRejected"] },
+    "eventId": { "type": "string", "pattern": "^evt_[a-f0-9]{32}$" },
+    "producer": { "const": "ai-mcp-service" },
+    "proposalId": { "type": "string", "pattern": "^proposal_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$" },
+    "runId": { "type": "string", "pattern": "^run_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$" },
+    "correlationId": { "type": "string", "pattern": "^corr_[A-Za-z0-9][A-Za-z0-9_-]{7,63}$" },
+    "status": { "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED"] },
+    "createdAt": { "$ref": "#/$defs/timestamp" },
+    "reconstructed": { "type": "boolean" },
+    "decidedAt": { "$ref": "#/$defs/timestamp" },
+    "operatorId": { "type": "string", "pattern": "^operator_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$" }
+  },
+  "oneOf": [
+    {
+      "properties": { "eventType": { "const": "RebalancingProposalCreated" }, "status": { "const": "PENDING_APPROVAL" } },
+      "not": { "anyOf": [{ "required": ["decidedAt"] }, { "required": ["operatorId"] }] }
+    },
+    {
+      "properties": { "eventType": { "const": "RebalancingProposalApproved" }, "status": { "const": "APPROVED" } },
+      "required": ["decidedAt", "operatorId"]
+    },
+    {
+      "properties": { "eventType": { "const": "RebalancingProposalRejected" }, "status": { "const": "REJECTED" } },
+      "required": ["decidedAt", "operatorId"]
+    }
+  ],
+  "$defs": {
+    "timestamp": { "type": "string", "format": "date-time", "pattern": "Z$" }
+  }
+}

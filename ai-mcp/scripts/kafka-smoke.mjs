@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { Kafka, logLevel } from "kafkajs";
 import { toolSchemas, validate } from "../src/contract.js";
 import { FLEET_CONTRACT } from "../src/events.js";
 
@@ -15,7 +16,7 @@ const key = "fleet-smoke-rental-1";
 const riderId = "rider-smoke";
 const center = { areaId: "area_center" };
 
-async function request(base, path, { method = "GET", body, expected = 200, headers = {} } = {}) {
+async function request(base, path, { method = "GET", body, expected = 200, headers = {}, auditStatus } = {}) {
   const response = await fetch(base + path, {
     method,
     headers: { "content-type": "application/json", ...headers },
@@ -23,6 +24,7 @@ async function request(base, path, { method = "GET", body, expected = 200, heade
   });
   const text = await response.text();
   assert.equal(response.status, expected, `${method} ${path}: ${text}`);
+  if (auditStatus) assert.equal(response.headers.get("Proposal-Audit-Status"), auditStatus, text);
   return JSON.parse(text);
 }
 
@@ -56,6 +58,19 @@ const register = (label, batteryPercent, latitude = 48.21, longitude = 16.36) =>
 });
 const save = (value) => writeFile(file, JSON.stringify(value));
 const find = (result, id) => result.vehicles?.find((v) => v.vehicleId === id);
+const demand = (window) => call("get_demand_by_area", { areaIds: ["area_center", "area_south", "area_staging", "area_outside"], bucketMinutes: 60, ...window });
+const moves = (proposal, id) => proposal.actions.some((action) => action.type === "REDISTRIBUTE" && action.vehicleIds.includes(id));
+async function runPlanner(key) {
+  const queued = await request(mcp, "/api/v1/planner/runs", { method: "POST", expected: 202, headers: { "Idempotency-Key": key } });
+  let current;
+  await waitFor(async () => {
+    current = await request(mcp, "/api/v1/planner/runs/" + queued.runId);
+    return ["COMPLETED", "FAILED"].includes(current.status);
+  });
+  assert.equal(current.status, "COMPLETED", JSON.stringify(current));
+  assert.equal(current.proposalIds.length, 1);
+  return request(mcp, "/api/v1/proposals/" + current.proposalIds[0]);
+}
 async function assertParkedLocation(id) {
   const { projection } = JSON.parse(await readFile("/data/state.json"));
   const parked = projection.confirmed.vehicles.find((v) => v.id === id);
@@ -68,29 +83,54 @@ if (mode === "seed") {
   assert.equal(working.id, "veh_001");
   const charging = await register("SMOKE-CHARGE", 12);
   const plannerCandidate = await register("SMOKE-PLANNER", 25, 48.1858, 16.3758);
+  const replacement = await register("SMOKE-REPLACEMENT", 80);
+  assert.equal(replacement.id, "veh_004");
+  await register("SMOKE-RESERVE", 62);
+  for (const battery of [82, 77, 62]) await register("SMOKE-STAGE-" + battery, battery, 48.25, 16.42);
   assert.equal(charging.status, "MAINTENANCE_REQUIRED");
-  await waitFor(async () => find(await availability(), working.id)?.batteryPercent === 92
+  await waitFor(async () => (await availability()).availableCount === 3
+    && find(await availability(), working.id)?.batteryPercent === 92
+    && (await availability({ areaId: "area_staging" })).availableCount === 3
     && find(await low(20), charging.id)?.operationalStatus === "MAINTENANCE"
     && find(await low(29), plannerCandidate.id)?.operationalStatus === "AVAILABLE");
 
-  const { proposal } = await request(mcp, "/api/v1/planner/runs", { method: "POST", expected: 202 });
-  assert.ok(proposal);
+  const hour = 3_600_000, end = Math.floor(Date.now() / hour) * hour;
+  const window = { from: new Date(end - hour).toISOString(), to: new Date(end).toISOString() };
+  let demandAreas;
+  await waitFor(async () => {
+    demandAreas = (await demand(window)).areas;
+    const bucket = demandAreas?.find((area) => area.areaId === "area_south").buckets[0];
+    return bucket?.completedTrips === 60 && bucket.unservedTrips === 60;
+  });
+  assert.equal(demandAreas.find((area) => area.areaId === "area_outside").totalRequestedTrips, 1);
+  const proposal = await runPlanner("week4-smoke-seed");
+  assert.ok(proposal.actions.some((action) => action.type === "CHARGE" && action.vehicleId === plannerCandidate.id));
+  assert.ok(moves(proposal, working.id));
+  assert.ok(!moves(proposal, replacement.id));
+  assert.equal(proposal.actions.filter((action) => action.type === "REDISTRIBUTE" && action.sourceAreaId === "area_staging" && action.targetAreaId === "area_south").length, 1);
+  const fleetBefore = await request(fleet, "/vehicles");
   const approved = await request(mcp, `/api/v1/proposals/${proposal.proposalId}/approve`, {
-    method: "POST", body: { operatorId: "operator_smoke" },
+    method: "POST", body: { operatorId: "operator_smoke" }, auditStatus: "CONFIRMED",
   });
   assert.equal(approved.status, "APPROVED");
   assert.equal(approved.operationalStateChanged, false);
-  await save({ workingId: working.id, chargingId: charging.id, proposalId: proposal.proposalId });
+  assert.deepEqual(await request(fleet, "/vehicles"), fleetBefore);
+  const awaitingDecision = await runPlanner("week4-smoke-outage-decision");
+  await save({ workingId: working.id, chargingId: charging.id, replacementId: replacement.id,
+    proposalId: proposal.proposalId, pendingId: awaitingDecision.proposalId, window, demandAreas });
 } else {
   const evidence = JSON.parse(await readFile(file));
-  const { workingId, chargingId } = evidence;
+  const { workingId, chargingId, replacementId } = evidence;
   if (mode === "rent") {
     await waitFor(async () => {
       const [api, model] = await Promise.all([vehicle(workingId, dashboard), availability()]);
-      return api.batteryPercent === 74 && api.latitude === 48.2104 && find(model, workingId)?.batteryPercent === 74;
+      return api.batteryPercent === 73 && api.latitude === 48.2106 && find(model, workingId)?.batteryPercent === 73;
     });
+    const proposal = await runPlanner("week5-smoke-out-of-order");
+    assert.ok(moves(proposal, replacementId));
+    assert.ok(!moves(proposal, workingId));
     const nearby = await request(fleet, "/vehicles/nearby?lat=48.21&lon=16.36");
-    assert.deepEqual(nearby.map((v) => v.id), [workingId]);
+    assert.ok(nearby.some((v) => v.id === workingId));
     const options = { method: "POST", body: { vehicleId: workingId, riderId }, headers: { "Idempotency-Key": key } };
     const rental = await request(fleet, "/rentals", { ...options, expected: 201 });
     assert.deepEqual(await request(fleet, "/rentals", options), rental);
@@ -99,14 +139,20 @@ if (mode === "seed") {
     await save({ ...evidence, rentalId: rental.id });
   } else if (mode === "fault-return") {
     await waitFor(async () => (await vehicle(workingId, dashboard)).status === "MAINTENANCE_REQUIRED"
-      && find(await low(), workingId)?.operationalStatus === "MAINTENANCE");
+      && find(await low(), workingId)?.operationalStatus === "MAINTENANCE"
+      && find(await low(), replacementId)?.operationalStatus === "MAINTENANCE");
+    assert.equal(find(await availability(), replacementId), undefined);
+    const proposal = await runPlanner("week5-smoke-fault");
+    assert.ok(!moves(proposal, replacementId));
+    assert.ok(!moves(proposal, workingId));
     const afterReplay = await vehicle(workingId, dashboard);
     assert.equal(afterReplay.batteryPercent, 65);
     assert.equal(afterReplay.latitude, 48.2105);
     assert.equal(afterReplay.longitude, 16.3605);
     assert.equal(find(await low(), workingId)?.batteryPercent, 65);
     assert.equal((await request(dashboard, "/fleet/status")).activeRentals, 1);
-    assert.deepEqual(await request(fleet, "/vehicles/nearby?lat=48.21&lon=16.36"), []);
+    const nearby = await request(fleet, "/vehicles/nearby?lat=48.21&lon=16.36");
+    assert.ok(nearby.every((v) => ![workingId, replacementId].includes(v.id)));
     const recovered = await request(fleet, `/rentals?riderId=${riderId}&status=ACTIVE`);
     assert.deepEqual(recovered.map((trip) => trip.id), [evidence.rentalId]);
     const path = `/rentals/${evidence.rentalId}/return`;
@@ -127,10 +173,17 @@ if (mode === "seed") {
   } else if (mode === "outage") {
     await waitFor(async () => (await fetch(mcp + "/ready")).status === 503);
     const first = await availability();
-    assert.deepEqual(first.vehicles, []);
+    assert.ok(first.vehicles.every((v) => ![workingId, replacementId].includes(v.vehicleId)));
     await delay(2500);
     assert.equal((await availability()).readModelAsOf, first.readModelAsOf);
     assert.equal((await availability({ maxReadModelAgeSeconds: 0 })).error.code, "STALE_READ_MODEL");
+    const fleetBefore = await request(fleet, "/vehicles");
+    const rejected = await request(mcp, `/api/v1/proposals/${evidence.pendingId}/reject`, {
+      method: "POST", body: { operatorId: "operator_smoke" }, expected: 202, auditStatus: "PENDING",
+    });
+    assert.equal(rejected.status, "REJECTED");
+    assert.equal(rejected.operationalStateChanged, false);
+    assert.deepEqual(await request(fleet, "/vehicles"), fleetBefore);
     const queued = await register("SMOKE-OUTBOX", 85);
     await save({ ...evidence, queuedId: queued.id });
   } else if (mode === "verify") {
@@ -140,9 +193,52 @@ if (mode === "seed") {
     assert.deepEqual(result.vehicles.filter((v) => v.vehicleId !== evidence.queuedId), evidence.vehicleState);
     await assertParkedLocation(workingId);
     assert.equal(find(result, chargingId)?.operationalStatus, "MAINTENANCE");
-    const proposal = await request(mcp, "/api/v1/proposals/" + evidence.proposalId);
+    assert.deepEqual((await demand(evidence.window)).areas, evidence.demandAreas);
+    const proposal = await request(mcp, "/api/v1/proposals/" + evidence.proposalId, { auditStatus: "CONFIRMED" });
     assert.equal(proposal.status, "APPROVED");
     assert.equal(proposal.operationalStateChanged, false);
+    if (evidence.queuedId) {
+      await waitFor(async () => (await fetch(mcp + "/api/v1/proposals/" + evidence.pendingId)).headers.get("Proposal-Audit-Status") === "CONFIRMED");
+      assert.equal((await request(mcp, "/api/v1/proposals/" + evidence.pendingId)).status, "REJECTED");
+    }
+  } else if (mode === "audit") {
+    const proposals = await Promise.all([evidence.proposalId, evidence.pendingId]
+      .map((id) => request(mcp, "/api/v1/proposals/" + id, { auditStatus: "CONFIRMED" })));
+    const schema = JSON.parse(await readFile(new URL("../../contracts/ai-mcp/v1/schemas/proposal-lifecycle.schema.json", import.meta.url)));
+    const kafka = new Kafka({ brokers: process.env.MCP_KAFKA_BROKERS.split(","), logLevel: logLevel.WARN });
+    const consumer = kafka.consumer({ groupId: "week5-smoke-audit-reader" });
+    const events = new Map();
+    await consumer.connect();
+    try {
+      await consumer.subscribe({ topic: "fleet.proposal", fromBeginning: true });
+      await consumer.run({ eachMessage: async ({ message }) => {
+        const event = JSON.parse(message.value);
+        if (proposals.some(({ proposalId }) => proposalId === event.proposalId)) {
+          events.set(event.eventId, { event, key: message.key?.toString() });
+        }
+      } });
+      await waitFor(() => proposals.every((proposal) => [...events.values()].some(({ event }) =>
+        event.proposalId === proposal.proposalId && event.status === proposal.status)));
+      const trace = [];
+      for (const proposal of proposals) {
+        const lifecycle = [...events.values()].filter(({ event }) => event.proposalId === proposal.proposalId);
+        assert.deepEqual(lifecycle.map(({ event }) => event.status), ["PENDING_APPROVAL", proposal.status]);
+        for (const { event, key } of lifecycle) {
+          assert.deepEqual(validate(event, schema), []);
+          assert.equal(key, proposal.proposalId);
+          assert.equal(event.runId, proposal.runId);
+          assert.equal(event.correlationId, proposal.audit.correlationId);
+          assert.equal(event.reconstructed, false);
+          trace.push(event);
+        }
+        const decision = lifecycle[1].event;
+        assert.equal(decision.operatorId, proposal.approval.decision.operatorId);
+        assert.equal(decision.decidedAt, proposal.approval.decision.decidedAt);
+      }
+      console.log(JSON.stringify(trace, null, 2));
+    } finally {
+      await consumer.disconnect();
+    }
   } else throw new Error(`Unknown mode ${mode}`);
 }
 console.log(`PASS real fleet Kafka smoke: ${mode}`);

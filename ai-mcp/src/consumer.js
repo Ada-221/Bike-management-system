@@ -10,8 +10,8 @@ export function kafkaConfig(env = process.env) {
   return { brokers, groupId };
 }
 
-export async function fetchBounds(admin) {
-  return (await Promise.all(TOPICS.map(async (topic) => (await admin.fetchTopicOffsets(topic)).map(({ partition, low, high }) => ({ topic, partition, low, high }))))).flat();
+export async function fetchBounds(admin, topics = TOPICS) {
+  return (await Promise.all(topics.map(async (topic) => (await admin.fetchTopicOffsets(topic)).map(({ partition, low, high }) => ({ topic, partition, low, high }))))).flat();
 }
 
 // Exported separately so persistence/commit failure windows use the exact same
@@ -28,6 +28,7 @@ export async function consumeBatch({ batch, heartbeat, resolveOffset, isRunning,
 }
 
 export function createKafkaRuntime({ projection, brokers, groupId, kafka = new Kafka({ clientId: "cebp-mcp", brokers, logLevel: logLevel.WARN, retry: { retries: 3 }, requestTimeout: 5000 }), checkIntervalMs = 2000, report = (e) => console.error(e.message) }) {
+  const topics = projection.topics ?? TOPICS;
   const abort = new AbortController();
   let task, activeConsumer;
   async function run() {
@@ -45,7 +46,7 @@ export function createKafkaRuntime({ projection, brokers, groupId, kafka = new K
         assigned = false;
         projection.disconnect("Seeking durable checkpoints");
         assignmentTask = (async () => {
-          const bounds = await fetchBounds(admin);
+          const bounds = await fetchBounds(admin, topics);
           const state = await projection.inspect();
           for (const b of bounds) {
             if (!payload.memberAssignment[b.topic]?.includes(b.partition)) throw new IntegrityError("MCP requires all topic partitions: use a dedicated group and one writer per state directory");
@@ -62,9 +63,9 @@ export function createKafkaRuntime({ projection, brokers, groupId, kafka = new K
       try {
         await admin.connect();
         // Missing topics are errors; Compose's initializer creates them first.
-        await fetchBounds(admin);
+        await fetchBounds(admin, topics);
         await consumer.connect();
-        await consumer.subscribe({ topics: TOPICS, fromBeginning: true });
+        await consumer.subscribe({ topics, fromBeginning: true });
         await consumer.run({ autoCommit: false, eachBatchAutoResolve: false, partitionsConsumedConcurrently: 1,
           eachBatch: async (context) => {
             await assignmentTask;
@@ -77,7 +78,7 @@ export function createKafkaRuntime({ projection, brokers, groupId, kafka = new K
           if (crash) throw crash;
           if (assigned && consumerHealthy) {
             const before = await projection.inspect();
-            const bounds = await fetchBounds(admin);
+            const bounds = await fetchBounds(admin, topics);
             if (assigned && consumerHealthy && !crash && !abort.signal.aborted) await projection.confirm(bounds, { checkpointsBeforeProbe: before.checkpoints });
           }
           await delay(checkIntervalMs, undefined, { signal: abort.signal });

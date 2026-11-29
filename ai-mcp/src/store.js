@@ -1,9 +1,17 @@
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { access, mkdir, open, readFile, realpath, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 
 // One process owns this directory for its entire lifetime, including rebuilds.
 export async function acquireWriter(directory) {
   await mkdir(directory, { recursive: true });
+  const guard = path.join(await realpath(directory), "writer.guard");
+  if (process.env.MCP_WRITER_GUARD === guard) return () => {};
+  try {
+    await access(guard);
+    throw new Error("This state directory uses the Compose writer guard. Start or rebuild it through its image entrypoint.");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const file = path.resolve(directory, "writer.lock");
   let handle;
   try { handle = await open(file, "wx"); }
@@ -32,7 +40,7 @@ export function createJsonStore(directory, { replace = rename } = {}) {
   async function update(mutator) {
     const operation = pending.then(async () => {
       const state = await read();
-      mutator(state);
+      const result = mutator(state);
       await mkdir(path.dirname(file), { recursive: true });
       const temporary = `${file}.${process.pid}.tmp`;
       try {
@@ -43,16 +51,19 @@ export function createJsonStore(directory, { replace = rename } = {}) {
         finally { await handle.close(); }
         await replace(temporary, file);
       } finally { await unlink(temporary).catch((error) => { if (error.code !== "ENOENT") throw error; }); }
+      return result;
     });
     pending = operation.catch(() => {});
     return operation;
   }
   return {
+    update,
+    async read() { await pending; return read(); },
     async loadProjection() { await pending; return (await read()).projection ?? null; },
     async saveProjection(projection) { await update((state) => { state.projection = projection; delete state.readModel; }); },
     async resetProjection() { await update((state) => { state.projection = null; delete state.readModel; }); },
     async saveProposal(proposal) { await update((state) => { state.proposals[proposal.proposalId] = proposal; }); },
-    async getProposal(id) { await pending; return (await read()).proposals[id] ?? null; },
+    async getProposal(id) { await pending; const { proposals } = await read(); return Object.hasOwn(proposals, id) ? proposals[id] : null; },
     async listProposals() { await pending; return Object.values((await read()).proposals).sort((a, b) => b.createdAt.localeCompare(a.createdAt)); },
   };
 }
