@@ -1,0 +1,42 @@
+server:
+  port: 8084
+  servlet:
+    context-path: /api/v1   # same base path as the fleet service
+
+spring:
+  application:
+    name: location-service
+  datasource:
+    # Own database, separate from the fleet database. Defaults suit local development.
+    url: ${LOCATION_DB_URL:jdbc:postgresql://localhost:5432/location}
+    username: ${LOCATION_DB_USER:location}
+    password: ${LOCATION_DB_PASSWORD:location}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    consumer:
+      # Its own group, so it receives every fleet event independently of the fleet service.
+      group-id: ${LOCATION_KAFKA_GROUP_ID:location-service-v1}
+      auto-offset-reset: earliest   # a new database is rebuilt by replaying the retained topics
+      enable-auto-commit: false
+    listener:
+      ack-mode: record
+
+logging:
+  pattern:
+    level: "%5p [%X{correlationId:-}]"
+
+location:
+  kafka:
+    enabled: ${LOCATION_KAFKA_ENABLED:false}
+  list-default-limit: 100
+  list-max-limit: 500
+  sse-heartbeat-seconds: 15
+  stream:                       # GET /locations/stream (Postgres LISTEN/NOTIFY)
+    enabled: true
+    dispatch-interval-ms: 100   # signals inside one window are coalesced
+    client-queue-capacity: 256  # a client further behind than this is disconnected
+    max-clients: 200
+    writer-threads: 4

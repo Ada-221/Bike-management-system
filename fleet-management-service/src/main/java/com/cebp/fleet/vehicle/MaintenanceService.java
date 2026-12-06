@@ -74,7 +74,15 @@ public class MaintenanceService {
         Record current = get(id);
         Vehicle v = fleet.lockVehicle(current.vehicleId());
         current = get(id);
-        if (status == Status.OPEN || current.status() == Status.RESOLVED || current.status() == status
+        if (status == Status.OPEN) {
+            throw new ConflictException(ErrorCode.INVALID_STATUS_TRANSITION, "Cannot change this maintenance record to " + status + ".");
+        }
+        // Idempotent retry: the record is already in the requested status (e.g. the first response was lost).
+        // Return it unchanged: no write, no second VehicleMaintenanceChanged event.
+        if (current.status() == status) {
+            return current;
+        }
+        if (current.status() == Status.RESOLVED
                 || (current.reason() == Reason.LOW_BATTERY && status == Status.RESOLVED && fleet.lowBattery(v))) {
             throw new ConflictException(ErrorCode.INVALID_STATUS_TRANSITION, "Cannot change this maintenance record to " + status + ".");
         }

@@ -10,7 +10,7 @@ const project = `week3-smoke-${Date.now()}-${process.pid}`;
 const output = path.join(root, 'build', project);
 mkdirSync(output, { recursive: true });
 const override = path.join(output, 'override.yaml');
-writeFileSync(override, `services:\n${['postgres', 'kafka', 'fleet-management-service', 'operator-dashboard', 'ai-mcp-schema-viewer', 'ai-mcp-service'].map(s => `  ${s}:\n    ports: !reset []${s === 'ai-mcp-service' ? '\n    environment:\n      MCP_BACKEND_EVENT_CONTRACT: fleet-week3-v1\n      MCP_AREA_ZONE_MAP_JSON: \'{"area_center":"zone_001","area_south":"zone_002"}\'' : ''}`).join('\n')}\n`);
+writeFileSync(override, `services:\n${['postgres', 'kafka', 'fleet-management-service', 'location-service', 'operator-dashboard', 'ai-mcp-schema-viewer', 'ai-mcp-service'].map(s => `  ${s}:\n    ports: !reset []${s === 'ai-mcp-service' ? '\n    environment:\n      MCP_BACKEND_EVENT_CONTRACT: fleet-week3-v1\n      MCP_AREA_ZONE_MAP_JSON: \'{"area_center":"zone_001","area_south":"zone_002"}\'' : ''}`).join('\n')}\n`);
 const base = ['compose', '--project-name', project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', override];
 let sequence = 0;
 async function compose(args, { allowFailure = false } = {}) {

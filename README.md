@@ -23,11 +23,12 @@ charging and redistribution proposals.
 
 Copy `.env.example` to `.env` (`Copy-Item .env.example .env` in PowerShell), then
 run `docker compose up --build -d --wait`. This starts PostgreSQL, Kafka, the
-fleet backend, dashboard, schema explorer and MCP. The example maps
+fleet backend, the location service (with its own PostgreSQL), dashboard, schema explorer and MCP. The example maps
 `area_center` to `zone_001` and `area_south` to `zone_002`, matching development
 zone seeds. Override the local database password before using shared hosts.
 
 - Fleet health: <http://localhost:8080/api/v1/health>
+- Location service health: <http://localhost:8084/api/v1/health>
 
 - Operator dashboard: <http://localhost:8081>
 - AI/MCP schema explorer: <http://localhost:8082>
@@ -43,6 +44,18 @@ Configure `MCP_KAFKA_BROKERS` and a dedicated `MCP_KAFKA_GROUP_ID`. For an
 isolated local demo, set `MCP_BACKEND_EVENT_CONTRACT=fleet-week3-v1` in `.env`
 before registering vehicles. Shared activation requires the owner review
 recorded in the [integration register](integration-review.md).
+
+The location service (`location-service/`, port 8084, own database `location`) owns live vehicle
+positions (`GET /locations`, `/locations/{vehicleId}`, SSE `/locations/stream`), the zones and the distance
+search. The dashboard nginx proxies `/api/v1/locations` to it. `GET /zones` and `GET /vehicles/nearby` stay on
+the fleet URL: fleet forwards to the location service and falls back to its own data if it is down. Positions
+are eventually consistent; status and battery are always checked in the fleet database. Details:
+[location-split.md](docs/backend/location-split.md), [location-service README](location-service/README.md). Set
+`LOCATION_POSTGRES_PASSWORD` in `.env` for shared hosts.
+
+The fleet service streams live changes on `GET /api/v1/fleet/stream` (SSE: `vehicle.updated`, `fleet.status`,
+`heartbeat`, `resync`). Postgres `LISTEN/NOTIFY` triggers it; details and limits in
+[fleet-stream.md](docs/backend/fleet-stream.md).
 
 Telemetry is opt-in: see the [telemetry demo](telemetry-ingestion-service/README.md).
 The `telemetry` profile uses `kafka:9092`; its simulator stays disabled unless

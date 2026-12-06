@@ -8,6 +8,8 @@ import com.cebp.fleet.common.IdGenerator;
 import com.cebp.fleet.common.NotFoundException;
 import com.cebp.fleet.config.FleetProperties;
 import com.cebp.fleet.event.Topics;
+import com.cebp.fleet.location.LocationServiceClient;
+import com.cebp.fleet.location.NearbyCandidate;
 import com.cebp.fleet.vehicle.dto.VehicleCreateRequest;
 import com.cebp.fleet.zone.ZoneAssigner;
 import java.time.Clock;
@@ -16,6 +18,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -34,9 +40,19 @@ public class VehicleService {
     private final MaintenanceService maintenance;
     private final Clock clock;
     private final FleetProperties props;
+    private final LocationServiceClient location;
 
+    /** Without location-service: /vehicles/nearby always answers from fleet's own database. */
     public VehicleService(VehicleRepository vehicles, ZoneAssigner zoneAssigner, IdGenerator ids,
                           FleetState fleet, MaintenanceService maintenance, Clock clock, FleetProperties props) {
+        this(vehicles, zoneAssigner, ids, fleet, maintenance, clock, props, null);
+    }
+
+    @Autowired
+    public VehicleService(VehicleRepository vehicles, ZoneAssigner zoneAssigner, IdGenerator ids,
+                          FleetState fleet, MaintenanceService maintenance, Clock clock, FleetProperties props,
+                          LocationServiceClient location) {
+        this.location = location;
         this.vehicles = vehicles;
         this.zoneAssigner = zoneAssigner;
         this.ids = ids;
@@ -123,6 +139,13 @@ public class VehicleService {
         int effectiveLimit = fleet.limit(limit);
         int threshold = minBattery == null ? props.minRentableBatteryPercent()
                 : Math.max(minBattery, props.minRentableBatteryPercent());
+        // Preferred path: location-service finds the candidates (positions are eventually consistent). Fleet then
+        // re-reads every candidate from ITS OWN database and keeps only vehicles that are rentable right now, so a
+        // vehicle that was just rented, sent to maintenance or drained is never returned; only its position may lag.
+        // If location-service is disabled or unavailable, the local bounding-box search below answers instead.
+        Optional<List<NearbyCandidate>> remote = location == null ? Optional.empty()
+                : location.nearby(lat, lon, radius, props.listMaxLimit());
+        if (remote.isPresent()) return rentable(remote.get(), threshold, effectiveLimit);
         double latitudeDelta = Geo.latitudeDelta(radius);
         return candidates(lat, lon, radius, threshold, latitudeDelta).stream()
                 .map(v -> new Nearby(v, Geo.distanceMeters(lat, lon, v.getLatitude(), v.getLongitude())))
@@ -130,6 +153,19 @@ public class VehicleService {
                 .sorted(Comparator.comparingDouble(Nearby::distanceMeters)
                         .thenComparing(candidate -> candidate.vehicle().getId()))
                 .limit(effectiveLimit).toList();
+    }
+
+    private List<Nearby> rentable(List<NearbyCandidate> candidates, int threshold, int limit) {
+        Map<String, Vehicle> byId = vehicles.findAllById(candidates.stream().map(NearbyCandidate::vehicleId).toList())
+                .stream().collect(Collectors.toMap(Vehicle::getId, Function.identity()));
+        return candidates.stream()
+                .filter(c -> byId.containsKey(c.vehicleId()))
+                .filter(c -> byId.get(c.vehicleId()).getStatus() == VehicleStatus.AVAILABLE
+                        && byId.get(c.vehicleId()).getBatteryPercent() >= threshold)
+                .map(c -> new Nearby(byId.get(c.vehicleId()), c.distanceMeters()))
+                .sorted(Comparator.comparingDouble(Nearby::distanceMeters)
+                        .thenComparing(candidate -> candidate.vehicle().getId()))
+                .limit(limit).toList();
     }
 
     /** Cheap bounding-box pre-filter in the database; the exact haversine check happens afterwards. */

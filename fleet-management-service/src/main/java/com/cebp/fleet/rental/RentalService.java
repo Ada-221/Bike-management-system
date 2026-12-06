@@ -158,6 +158,7 @@ class RentalService {
     }
 
     private void lock(String key) {
+        fleet.limitLockWait();
         jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))", rs -> {}, key);
     }
 }

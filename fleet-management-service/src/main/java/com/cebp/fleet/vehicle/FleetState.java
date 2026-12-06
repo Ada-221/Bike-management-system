@@ -10,6 +10,7 @@ import com.cebp.fleet.event.FleetEvent;
 import java.time.Instant;
 import java.util.Map;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -21,6 +22,10 @@ public class FleetState {
     private final IdGenerator ids;
     private final EventPublisher events;
 
+    /** Longest a transaction may wait for a row or advisory lock before failing with 503 SERVICE_BUSY. */
+    @Value("${fleet.lock-timeout-ms:5000}")
+    private long lockTimeoutMs = 5000;
+
     public FleetState(VehicleRepository vehicles, JdbcTemplate jdbc, FleetProperties properties,
                       IdGenerator ids, EventPublisher events) {
         this.vehicles = vehicles;
@@ -30,7 +35,17 @@ public class FleetState {
         this.events = events;
     }
 
+    /**
+     * Bounds how long the CURRENT transaction waits for any lock (Postgres lock_timeout; SET LOCAL ends with the
+     * transaction). A wait that runs out raises a lock error, which GlobalExceptionHandler maps to 503 SERVICE_BUSY
+     * with Retry-After (a Kafka consumer simply retries). Call it at the start of every transaction that locks.
+     */
+    public void limitLockWait() {
+        if (jdbc != null) jdbc.execute("set local lock_timeout = " + lockTimeoutMs);
+    }
+
     public Vehicle lockVehicle(String id) {
+        limitLockWait();
         return vehicles.findForUpdate(id).orElseThrow(() -> new NotFoundException("Vehicle " + id + " not found."));
     }
 
