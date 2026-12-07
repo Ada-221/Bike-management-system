@@ -1101,3 +1101,68 @@ thead,
     height: 340px;
   }
 }
+.error-reference,
+.proposal-panel {
+  overflow-wrap: anywhere;
+}
+.filter-draft {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 14px;
+  color: #665025;
+}
+.proposal-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+}
+.proposal-filter p {
+  margin: 0;
+}
+.map-tile-notice {
+  padding: 16px 24px;
+  background: #fff3dc;
+  font-size: 14px;
+}
+.decision-buttons {
+  flex-wrap: wrap;
+}
+.proposal-detail summary,
+.leaflet-popup-content button {
+  min-height: 36px;
+}
+.leaflet-popup-content button {
+  font: inherit;
+  margin: 4px 0;
+  padding: 6px;
+}
+.leaflet-popup-content {
+  max-height: 260px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.leaflet-interactive:focus-visible {
+  outline: 3px solid #9b5e24;
+  outline-offset: 3px;
+}
+@media (max-width: 500px) {
+  .decision-buttons > button {
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
+  .confirmation button {
+    display: block;
+    width: 100%;
+    margin: 8px 0;
+    min-height: 44px;
+  }
+  .map-panel .panel-heading {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .proposal-action {
+    padding: 12px;
+  }
+}

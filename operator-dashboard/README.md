@@ -1,6 +1,6 @@
 # Operator dashboard
 
-Person 3's React + TypeScript frontend, through Week 4. Backend mode is the
+Person 3's React + TypeScript frontend, through Week 5. Backend mode is the
 default. **Demo** is an explicit, disconnected source with fixed synthetic
 vehicles; failed service requests never silently become demo data.
 
@@ -12,7 +12,9 @@ vehicles; failed service requests never silently become demo data.
   selection; the table provides another route to vehicle details.
 - Fleet and location SSE notifications automatically refresh validated REST
   snapshots. Reconnection/resync also reloads snapshots because streams have no
-  replay. Bursts coalesce over 250 ms; old requests are cancelled. Connection
+  replay. Bursts coalesce over 250 ms. Source/filter changes cancel old requests;
+  live events queue one follow-up behind an in-flight request instead of starving
+  slow responses. Connection
   labels and failed-refresh notices distinguish live connections from stale data.
 - Proposal review shows charging/redistribution actions, evidence, warnings,
   evidence age, validation, source hashes and correlation/run/snapshot IDs.
@@ -22,6 +24,16 @@ vehicles; failed service requests never silently become demo data.
   Audit delivery is polled separately: HTTP 202 means the decision was saved but
   audit confirmation is pending. A lost decision response triggers readback,
   never an automatic repeated decision POST.
+- Week 5: pending proposals appear first, with **Show all proposals** for history.
+  The operator ID survives proposal/navigation changes in memory until reload;
+  comments remain specific to each selected review. Planner request identity and
+  progress survive navigation, and polling pauses in Demo mode.
+- Explicit offline/reconnecting states, a manual reconnect button, heartbeat
+  watchdog and online/tab-resume recovery make interrupted live data visible.
+  Closed-stream callbacks are ignored. Map tile failures have a retry notice;
+  overlapping markers offer individual vehicle choices without moving their
+  coordinates. Filter edits are labelled until applied. Proposal controls and
+  evidence have a verified 320px layout.
 
 ## Run locally
 
@@ -104,6 +116,13 @@ only its own containers and volumes, including on failure.
 `npm.cmd run test:live` retains the earlier isolated Week 3 regression test. It
 uses the integrated backend and explicitly checks changes via manual Refresh.
 
+For Week 5 use `npm.cmd run test:week5-live`. This reuses the pinned isolated
+stack and additionally disconnects the browser, registers a vehicle through the
+real API while the browser is offline, and verifies that map/list/indicators
+recover automatically on reconnection. Evidence is under
+`test-results/frontend-week5-*/`. External map tiles are deliberately blocked in
+automated tests; tile availability itself is not certified.
+
 ## Boundaries
 
 The REST vehicle/location lists are capped at 500, with no pagination contract.
@@ -124,3 +143,4 @@ mode, persistent client session or claim of full accessibility/browser coverage.
 
 Earlier deliverables: [Week 1](../docs/frontend/week-1.md),
 [Week 2](../docs/frontend/week-2.md), [Week 3](../docs/frontend/week-3.md).
+Week 5 scope, decisions and verification: [Week 5 handoff](../docs/frontend/week-5.md).

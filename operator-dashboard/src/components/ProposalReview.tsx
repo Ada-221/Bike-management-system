@@ -1,13 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  decide,
-  getProposal,
-  getProposals,
-  getRun,
-  startRun,
-  type PlannerRun,
-  type Proposal,
-} from "../api/week4";
+import { decide, getProposal, getProposals, type Proposal } from "../api/week4";
 import { FleetApiError } from "../api/fleet";
 import { useFleetResource } from "../hooks/useFleetResource";
 import { ResourceNotice } from "./ResourceNotice";
@@ -16,60 +8,32 @@ const explain = (error: unknown) =>
   error instanceof FleetApiError
     ? `${error.message} (${error.code}${error.correlationId ? ` · ${error.correlationId}` : ""})`
     : "Unable to confirm the service response.";
+import type { PlannerState } from "../hooks/usePlanner";
 const empty = async () => [] as Proposal[];
-export function ProposalReview({ demo }: { demo: boolean }) {
-  const list = useFleetResource(demo ? empty : getProposals);
+export function ProposalReview({
+  demo,
+  operator,
+  onOperatorChange,
+  planner,
+}: {
+  demo: boolean;
+  operator: string;
+  onOperatorChange: (id: string) => void;
+  planner: PlannerState;
+}) {
+  const list = useFleetResource(
+    demo ? empty : getProposals,
+    planner.completedRevision,
+  );
   const [selected, setSelected] = useState<string | null>(null);
-  const [run, setRun] = useState<PlannerRun | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const key = useRef<string | null>(null);
-  const running = run?.status === "QUEUED" || run?.status === "RUNNING";
-  useEffect(() => {
-    if (!running || !run) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const result = await getRun(run.runId, controller.signal);
-        if (controller.signal.aborted) return;
-        setRun(result.data);
-        setError("");
-        if (["COMPLETED", "FAILED"].includes(result.data.status)) {
-          key.current = null;
-          list.refresh();
-        } else timer = setTimeout(poll, 1500);
-      } catch (e) {
-        if (!controller.signal.aborted) {
-          setError(explain(e));
-          timer = setTimeout(poll, 5000);
-        }
-      }
-    };
-    timer = setTimeout(poll, 1500);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [running, run?.runId]);
-  const launch = async () => {
-    if (busy) return;
-    key.current ??= crypto.randomUUID();
-    setBusy(true);
-    setError("");
-    try {
-      const submitted = (await startRun(key.current)).data;
-      setRun(submitted);
-      if (["COMPLETED", "FAILED"].includes(submitted.status)) {
-        key.current = null;
-        list.refresh();
-      }
-    } catch (e) {
-      setError(`${explain(e)} Retry uses the same idempotency key.`);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const [showAll, setShowAll] = useState(false);
+  const visible = list.data?.filter(
+    (p) => showAll || p.status === "PENDING_APPROVAL",
+  );
+  const pendingCount = list.data?.filter(
+    (p) => p.status === "PENDING_APPROVAL",
+  ).length;
+  const { run, busy, error, running, launch, retryPending } = planner;
   return (
     <section className="panel proposal-panel" aria-labelledby="proposal-title">
       <p className="eyebrow">Human-led decisions</p>
@@ -93,7 +57,7 @@ export function ProposalReview({ demo }: { demo: boolean }) {
             >
               {busy
                 ? "Submitting…"
-                : key.current && !run
+                : retryPending
                   ? "Retry planner request"
                   : "Run mock planner"}
             </button>
@@ -125,14 +89,38 @@ export function ProposalReview({ demo }: { demo: boolean }) {
             hasData={list.data !== null}
             retry={list.refresh}
           />
+          {list.data && (
+            <div className="proposal-filter">
+              <p>
+                {pendingCount} awaiting a decision · {list.data.length} total
+                proposals
+              </p>
+              <button
+                className="action-button secondary-button"
+                aria-pressed={showAll}
+                onClick={() => setShowAll((v) => !v)}
+              >
+                {showAll ? "Show pending only" : "Show all proposals"}
+              </button>
+            </div>
+          )}
           {list.data?.length === 0 && (
             <p>
               No proposals yet. A completed run can legitimately produce no
               actions.
             </p>
           )}
+          {!showAll &&
+            list.data &&
+            list.data.length > 0 &&
+            visible?.length === 0 && (
+              <p>
+                No proposals are awaiting a decision. Choose Show all proposals
+                to inspect recorded decisions.
+              </p>
+            )}
           <ul className="proposal-list">
-            {list.data?.map((p) => (
+            {visible?.map((p) => (
               <li key={p.proposalId}>
                 <button
                   className="proposal-select"
@@ -153,6 +141,8 @@ export function ProposalReview({ demo }: { demo: boolean }) {
               key={selected}
               id={selected}
               onDecision={list.refresh}
+              operator={operator}
+              onOperatorChange={onOperatorChange}
             />
           )}
         </>
@@ -164,16 +154,19 @@ export function ProposalReview({ demo }: { demo: boolean }) {
 function ProposalDetail({
   id,
   onDecision,
+  operator,
+  onOperatorChange,
 }: {
   id: string;
   onDecision: () => void;
+  operator: string;
+  onOperatorChange: (id: string) => void;
 }) {
   const loader = useMemo(
     () => (signal?: AbortSignal) => getProposal(id, signal),
     [id],
   );
   const resource = useFleetResource(loader);
-  const [operator, setOperator] = useState("");
   const [comment, setComment] = useState("");
   const [choice, setChoice] = useState<"approve" | "reject" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -183,6 +176,16 @@ function ProposalDetail({
   const [now, setNow] = useState(Date.now());
   const data = resource.data;
   const proposal = data?.data;
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (proposal) heading.current?.focus();
+  }, [!!proposal]);
+  useEffect(() => {
+    if (proposal?.approval.decision) {
+      setUncertain(false);
+      setError("");
+    }
+  }, [proposal]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(timer);
@@ -250,7 +253,9 @@ function ProposalDetail({
       />
       {proposal && (
         <>
-          <h3>{proposal.proposalId}</h3>
+          <h3 ref={heading} tabIndex={-1}>
+            {proposal.proposalId}
+          </h3>
           <p>
             <strong>{proposal.status.replaceAll("_", " ")}</strong> ·{" "}
             {proposal.planner.mode} · {proposal.planner.modelId}
@@ -364,7 +369,7 @@ function ProposalDetail({
                 Operator ID
                 <input
                   value={operator}
-                  onChange={(e) => setOperator(e.target.value)}
+                  onChange={(e) => onOperatorChange(e.target.value)}
                   placeholder="operator_yourname"
                   autoComplete="off"
                   maxLength={73}
@@ -375,6 +380,10 @@ function ProposalDetail({
                 Use your assigned ID: operator_ followed by 3–64 letters,
                 numbers, underscores or hyphens. This identifies the decision;
                 it is not a login.
+              </p>
+              <p className="fine-print">
+                Your operator ID is kept while this page is open and cleared
+                when you reload.
               </p>
               <label>
                 Decision comment (optional)

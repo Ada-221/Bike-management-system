@@ -12,6 +12,7 @@ import { FleetMap } from "./components/FleetMap";
 import { ProposalReview } from "./components/ProposalReview";
 import { useLiveUpdates } from "./hooks/useLiveUpdates";
 import { getLocations, getZones, type Location } from "./api/week4";
+import { usePlanner } from "./hooks/usePlanner";
 const noLocations = async () => [] as Location[];
 const demoZones = async () => sampleZones;
 const sections = ["Overview", "Fleet", "Proposals"] as const;
@@ -22,6 +23,8 @@ export default function App() {
   const [mode, setMode] = useState<"api" | "demo">("api");
   const [filters, setFilters] = useState<VehicleFilters>({});
   const [selectedVehicle, setSelectedVehicle] = useState<string | null>(null);
+  const [operator, setOperator] = useState("");
+  const planner = usePlanner(mode === "api");
   const source = mode === "api" ? fleetApi : demoFleet;
   const loadVehicles = useMemo(
     () => (signal?: AbortSignal) => source.listVehicles(signal, filters),
@@ -145,7 +148,7 @@ export default function App() {
             <br />
             One shared view.
           </p>
-          <span className="version">Week 04 / Live operations</span>
+          <span className="version">Week 05 / Reliable operations</span>
         </div>
       </aside>
       <div className="workspace">
@@ -178,7 +181,7 @@ export default function App() {
                     : "A space to inspect suggestions and record operator decisions."}
               </p>
             </div>
-            <span className="milestone-tag">Week 4</span>
+            <span className="milestone-tag">Week 5</span>
           </div>
           <div className="preview-notice" role="note">
             <strong>{demo ? "Demo mode" : "Live fleet"}</strong>
@@ -218,6 +221,18 @@ export default function App() {
           <p className="stream-status" role="status">
             Fleet: {fleetLive.status} · Locations: {locationLive.status}
           </p>
+          {!demo &&
+            (fleetLive.status !== "Live" || locationLive.status !== "Live") && (
+              <button
+                className="action-button secondary-button"
+                onClick={() => {
+                  fleetLive.reconnect();
+                  locationLive.reconnect();
+                }}
+              >
+                Reconnect live updates
+              </button>
+            )}
           <ResourceNotice
             name="fleet summary"
             loading={summary.loading}
@@ -312,10 +327,18 @@ export default function App() {
               />
             </>
           )}
-          {section === "Proposals" && <ProposalReview key={mode} demo={demo} />}
+          {section === "Proposals" && (
+            <ProposalReview
+              key={mode}
+              demo={demo}
+              operator={operator}
+              onOperatorChange={setOperator}
+              planner={planner}
+            />
+          )}
           <footer className="page-footer">
             <span>CEBP / E-bike & scooter fleet management</span>
-            <span>Person 3 · Frontend / Week 4</span>
+            <span>Person 3 · Frontend / Week 5</span>
           </footer>
         </main>
         {selectedVehicle && (

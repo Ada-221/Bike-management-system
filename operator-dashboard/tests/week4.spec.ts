@@ -365,7 +365,7 @@ test("unsafe or untraceable proposals cannot enter the review flow", () => {
     expect(isProposal({ ...pending(), ...change })).toBe(false);
 });
 
-test("a superseded REST snapshot cannot roll back a newer SSE refresh", async ({
+test("a slow REST snapshot finishes and SSE queues one newer snapshot without overlapping requests", async ({
   page,
 }) => {
   await page.goto("/");
@@ -396,16 +396,13 @@ test("a superseded REST snapshot cannot roll back a newer SSE refresh", async ({
   });
   await emit(page, "/fleet/stream", "vehicle.updated");
   await firstStarted;
-  const cancelled = page.waitForEvent("requestfailed", {
-    predicate: (r) => new URL(r.url()).pathname === "/api/v1/vehicles",
-  });
   await emit(page, "/fleet/stream", "resync");
-  await cancelled;
-  await expect(
-    page.getByRole("row").filter({ hasText: "API-BIKE-101" }),
-  ).toContainText("33%");
+  // Let the 250ms invalidation window run while the first response is held.
+  await page.waitForTimeout(350);
+  expect(requests).toBe(1);
   release();
   await expect(
     page.getByRole("row").filter({ hasText: "API-BIKE-101" }),
   ).toContainText("33%");
+  expect(requests).toBe(2);
 });

@@ -42,6 +42,7 @@ export function FleetFilters({
         <input
           id="max-battery"
           type="number"
+          inputMode="numeric"
           min="0"
           max="100"
           step="1"
@@ -64,6 +65,16 @@ export function FleetFilters({
       >
         Clear filters
       </button>
+      {(status !== (applied.status ?? "") ||
+        battery !==
+          (applied.maxBattery === undefined
+            ? ""
+            : String(applied.maxBattery))) && (
+        <p className="filter-draft" role="status">
+          Changes are not applied yet. Choose Apply filters to update the list
+          and map.
+        </p>
+      )}
     </form>
   );
 }

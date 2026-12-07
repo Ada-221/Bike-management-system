@@ -35,7 +35,9 @@ test("real fleet and location SSE plus planner review work together through Dock
   const args: string[] = JSON.parse(
     process.env.FLEET_SMOKE_COMPOSE_ARGS ?? "[]",
   );
-  expect(args[args.indexOf("--project-name") + 1]).toMatch(/^frontend-week4-/);
+  expect(args[args.indexOf("--project-name") + 1]).toMatch(
+    /^frontend-week[45]-/,
+  );
   const docker = process.platform === "win32" ? "docker.exe" : "docker";
   const simulation = spawnSync(
     docker,
@@ -132,6 +134,38 @@ test("real fleet and location SSE plus planner review work together through Dock
   ).toEqual(beforeApproval);
   await page.screenshot({
     path: test.info().outputPath("approved-proposal.png"),
+    fullPage: true,
+  });
+  // Week 5: recover changes committed while the browser is offline.
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.context().setOffline(true);
+  await expect(page.getByText(/Fleet: Offline/)).toBeVisible({
+    timeout: 30000,
+  });
+  const whileOffline = await request.post("/api/v1/vehicles", {
+    data: {
+      label: "W5-REGISTERED-OFFLINE",
+      batteryPercent: 88,
+      latitude: 48.209,
+      longitude: 16.361,
+      type: "E_BIKE",
+    },
+  });
+  expect(whileOffline.status(), await whileOffline.text()).toBe(201);
+  await expect(page.getByRole("rowheader")).toHaveCount(4);
+  await page.context().setOffline(false);
+  await expect(
+    page.getByText("Fleet: Live · Locations: Live", { exact: true }),
+  ).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole("rowheader")).toHaveCount(5, { timeout: 30000 });
+  await expect(
+    page.getByRole("region", { name: "Fleet indicators" }).locator("strong"),
+  ).toHaveText(["5", "4", "0", "1"]);
+  await expect(
+    page.getByRole("button", { name: /W5-REGISTERED-OFFLINE · 88%/ }),
+  ).toBeVisible({ timeout: 30000 });
+  await page.screenshot({
+    path: test.info().outputPath("recovered-after-offline.png"),
     fullPage: true,
   });
 });
