@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests",
   outputDir: "./test-results/browser",
-  testMatch: ["**/api.spec.ts", "**/dashboard.spec.ts"],
+  testMatch: ["**/api.spec.ts", "**/dashboard.spec.ts", "**/week4.spec.ts"],
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,

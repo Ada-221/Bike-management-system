@@ -1,0 +1,99 @@
+# Used after compose.smoke.yaml and compose.telemetry-smoke.yaml.
+# Exact source commits are exported into ignored test-results by the runner.
+services:
+  fleet-management-service:
+    build:
+      context: ${WEEK4_FLEET_SOURCE}/fleet-management-service
+    environment:
+      FLEET_LOCATION_SERVICE_BASE_URL: http://location-service:8084/api/v1
+    depends_on:
+      location-service:
+        condition: service_healthy
+  location-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: location
+      POSTGRES_USER: location
+      POSTGRES_PASSWORD: frontend-smoke-only
+    volumes:
+      - smoke-location:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U location -d location]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  location-service:
+    build:
+      context: ${WEEK4_FLEET_SOURCE}/location-service
+    environment:
+      LOCATION_DB_URL: jdbc:postgresql://location-postgres:5432/location
+      LOCATION_DB_USER: location
+      LOCATION_DB_PASSWORD: frontend-smoke-only
+      LOCATION_KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_PROFILES_ACTIVE: dev
+    depends_on:
+      location-postgres:
+        condition: service_healthy
+      kafka-topics:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, "http://localhost:8084/api/v1/health"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 20s
+  kafka-topics:
+    command:
+      - |
+        for topic in fleet.vehicle fleet.rental fleet.maintenance fleet.vehicle.DLT fleet.demand fleet.proposal; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1 --config cleanup.policy=delete --config retention.ms=-1
+        done
+  telemetry:
+    build:
+      context: ${WEEK4_MCP_SOURCE}/telemetry-ingestion-service
+    environment:
+      TELEMETRY_SYNTHETIC_DEMAND_ENABLED: "true"
+      TELEMETRY_SYNTHETIC_DEMAND_SEED_PRIOR_HOUR: "true"
+  ai-mcp-service:
+    build:
+      context: ${WEEK4_MCP_SOURCE}
+      dockerfile: ai-mcp/Dockerfile
+    stop_grace_period: 60s
+    environment:
+      MCP_KAFKA_BROKERS: kafka:9092
+      MCP_KAFKA_GROUP_ID: frontend-week4-isolated
+      MCP_BACKEND_EVENT_CONTRACT: fleet-week3-v1
+      MCP_DEMAND_SOURCE: SYNTHETIC
+      MCP_STAGING_AREA: area_staging
+      MCP_AREA_ZONE_MAP_JSON: '{"area_center":"zone_001","area_south":"zone_002","area_staging":"zone_stage"}'
+      MCP_AREA_CAPACITY_JSON: '{"area_center":10,"area_south":10,"area_staging":4}'
+      MCP_NIGHTLY_MODE: MOCK
+      MCP_NIGHTLY_LLM_ENABLED: "false"
+      MCP_LLM_ENABLED: "false"
+      MCP_STATE_DIR: /data
+    volumes:
+      - smoke-mcp:/data
+    depends_on:
+      kafka-topics:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:8083/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 50
+  operator-dashboard:
+    depends_on:
+      location-service:
+        condition: service_healthy
+      ai-mcp-service:
+        condition: service_healthy
+volumes:
+  smoke-location:
+  smoke-mcp:

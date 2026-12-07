@@ -11,7 +11,7 @@ interface Resource<T> {
 const empty = { data: null, error: null, loading: true, updatedAt: null };
 
 /** Independent resources let the list remain useful if only the summary fails. */
-export function useFleetResource<T>(loader: Loader<T>) {
+export function useFleetResource<T>(loader: Loader<T>, revision = 0) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<Resource<T> & { loader: Loader<T> }>({
     ...empty,
@@ -51,7 +51,7 @@ export function useFleetResource<T>(loader: Loader<T>) {
           }));
       });
     return () => controller.abort();
-  }, [loader, attempt]);
+  }, [loader, attempt, revision]);
   // Never label the previous source's data as belonging to a newly selected source.
   return {
     ...(state.loader === loader ? state : empty),

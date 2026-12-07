@@ -990,3 +990,114 @@ thead,
     flex-wrap: wrap;
   }
 }
+/* Week 4 live geography and review */
+.fleet-map {
+  height: 420px;
+  width: 100%;
+  background: #e8ede7;
+  z-index: 0;
+}
+.map-panel > .fine-print {
+  padding: 0 24px 16px;
+}
+.map-panel > .map-footer {
+  font-size: 14px;
+}
+.leaflet-container {
+  font-family: inherit;
+  font-size: 14px;
+}
+.stream-status {
+  color: #355b4c;
+  font-size: 14px;
+}
+.proposal-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.proposal-select {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 16px;
+  border: 1px solid #d5ded5;
+  border-radius: 8px;
+  background: #fafbf8;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+.proposal-select[aria-pressed="true"] {
+  border-color: #26775b;
+  background: #eff6ef;
+}
+.proposal-detail {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid #d5ded5;
+  overflow-wrap: anywhere;
+}
+.proposal-action {
+  margin: 20px 0;
+  padding: 16px;
+  border-left: 3px solid #6b8c76;
+  background: #f5f7f1;
+}
+.proposal-action h4 {
+  margin: 0 0 12px;
+}
+.proposal-detail details {
+  margin: 16px 0;
+}
+.proposal-detail summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.trace-facts {
+  display: grid;
+  gap: 8px;
+}
+.trace-facts dt {
+  font-weight: 600;
+}
+.trace-facts dd {
+  margin: 0 0 12px;
+}
+.hash {
+  font-size: 14px;
+}
+.decision-form label {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.decision-form input,
+.decision-form textarea {
+  width: 100%;
+  max-width: 600px;
+  font: inherit;
+  padding: 10px;
+  border: 1px solid #9fae9e;
+  border-radius: 6px;
+  background: white;
+  color: #20372d;
+}
+.decision-form textarea {
+  min-height: 100px;
+}
+.confirmation {
+  padding: 16px;
+  margin-top: 16px;
+  background: #fff3dc;
+  border: 1px solid #cbad6d;
+}
+.confirmation button {
+  margin: 4px;
+}
+@media (max-width: 640px) {
+  .fleet-map {
+    height: 340px;
+  }
+}
