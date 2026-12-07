@@ -1166,3 +1166,216 @@ thead,
     padding: 12px;
   }
 }
+.proposal-workbench {
+  display: grid;
+  grid-template-columns: minmax(230px, 0.7fr) minmax(0, 1.3fr);
+  gap: 24px;
+  align-items: start;
+  margin-top: 24px;
+}
+.proposal-inbox,
+.proposal-review-sheet {
+  min-width: 0;
+}
+.proposal-inbox > h3,
+.proposal-selection-prompt h3 {
+  font-size: 18px;
+}
+.proposal-inbox .proposal-list {
+  margin-top: 16px;
+}
+.proposal-card-reference {
+  font-size: 14px;
+  font-weight: 600;
+  color: #526357;
+}
+.proposal-card-time {
+  font-size: 14px;
+}
+.proposal-open-label {
+  color: #18563e;
+  font-weight: 600;
+}
+.proposal-select[aria-pressed="true"] {
+  box-shadow: inset 4px 0 #26775b;
+}
+.proposal-review-sheet {
+  margin: 0;
+  padding: 24px;
+  border: 2px solid #6b8c76;
+  border-radius: 10px;
+  background: #fff;
+}
+.review-sheet-heading {
+  padding-bottom: 18px;
+  border-bottom: 1px solid #d5ded5;
+}
+.review-sheet-heading h3 {
+  font-size: 24px;
+  margin: 6px 0 12px;
+  scroll-margin-top: 24px;
+}
+.review-plan-title {
+  font-size: 18px;
+  line-height: 1.5;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+.review-status {
+  display: inline-block;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #fff1cf;
+  font-size: 14px;
+  font-weight: 600;
+}
+.review-status-approved {
+  background: #e2efd9;
+  color: #235139;
+}
+.review-status-rejected {
+  background: #f5e1dc;
+  color: #873f30;
+}
+.review-plan-overview {
+  padding: 20px 0 4px;
+  line-height: 1.6;
+}
+.review-plan-overview h4,
+.proposal-decision-card h4 {
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+.review-plan-overview ol,
+.confirmation ol {
+  padding-left: 24px;
+}
+.review-plan-overview li,
+.confirmation li {
+  margin-bottom: 10px;
+}
+.review-evidence-age {
+  font-size: 14px;
+  color: #526357;
+}
+.proposal-decision-card {
+  padding: 20px;
+  margin: 20px 0 24px;
+  border: 1px solid #b5c9ab;
+  border-radius: 8px;
+  background: #f2f7ec;
+}
+.proposal-decision-card > p {
+  line-height: 1.6;
+}
+.proposal-decision-card > input {
+  width: 100%;
+  margin-top: 8px;
+}
+.proposal-decision-card label {
+  font-weight: 600;
+  font-size: 16px;
+}
+.proposal-decision-card textarea {
+  min-height: 70px;
+}
+.required-label {
+  font-size: 14px;
+  font-weight: 400;
+}
+.decision-guidance {
+  font-size: 14px;
+  margin: 16px 0;
+  padding: 10px;
+  border-left: 3px solid #26775b;
+  background: white;
+}
+.decision-guidance-required {
+  border-color: #b28530;
+  background: #fff5dd;
+}
+.proposal-selection-prompt {
+  padding: 28px;
+  border: 1px dashed #9fae9e;
+  border-radius: 8px;
+  background: #f8faf4;
+  line-height: 1.6;
+}
+.proposal-recorded-decision {
+  padding: 20px;
+  background: #eff6e8;
+  border: 1px solid #b5c9ab;
+  border-radius: 8px;
+}
+.review-warning {
+  padding: 12px;
+  background: #fff1cf;
+}
+.proposal-review-sheet .confirmation {
+  padding: 16px;
+  background: #fff5dd;
+}
+.proposal-review-sheet .fine-print {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.proposal-action-evidence > h4 {
+  font-size: 18px;
+}
+.proposal-technical-trace {
+  border-top: 1px solid #d5ded5;
+  padding-top: 16px;
+}
+@media (max-width: 1100px) {
+  .proposal-workbench {
+    grid-template-columns: 1fr;
+  }
+  .proposal-inbox .proposal-list {
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  }
+}
+@media (max-width: 500px) {
+  .proposal-review-sheet {
+    padding: 16px;
+  }
+  .proposal-decision-card {
+    padding: 14px;
+  }
+  .proposal-workbench {
+    gap: 16px;
+  }
+  .review-sheet-heading h3 {
+    font-size: 22px;
+  }
+  .proposal-inbox .proposal-list {
+    grid-template-columns: 1fr;
+  }
+}
+.proposal-decision-card > label[for="review-operator"] {
+  display: block;
+}
+.proposal-decision-card > input:focus-visible {
+  outline: 2px solid #26775b;
+  outline-offset: 2px;
+}
+.proposal-decision-card > .decision-buttons > .action-button:not(:disabled),
+.proposal-decision-card
+  .confirmation
+  > .action-button:not(.secondary-button):not(:disabled) {
+  background: #18563e;
+  color: #fff;
+  border-color: #18563e;
+  font-weight: 600;
+}
+.proposal-decision-card > .decision-buttons > .secondary-button:not(:disabled) {
+  background: #fff;
+  color: #8b3426;
+  border-color: #a64b3a;
+  font-weight: 600;
+}
+.proposal-decision-card .action-button:disabled {
+  background: #e4e6df;
+  color: #70776c;
+  border-color: #c3c8bd;
+  opacity: 1;
+}

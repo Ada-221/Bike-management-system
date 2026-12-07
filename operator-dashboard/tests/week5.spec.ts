@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { apiVehicles, apiStatus } from "./fixtures";
 import { fakeStreams, emit } from "./streams";
+import { proposalReference } from "../src/components/proposalLabels";
 const example = JSON.parse(
   readFileSync(
     new URL(
@@ -294,4 +295,89 @@ test("Demo pauses planner polling and Backend resumes the existing run", async (
   await page.clock.runFor(1600);
   await expect(page.getByText(/Run run_week5_paused: COMPLETED/)).toBeVisible();
   expect(polls).toBe(1);
+});
+
+test("review identifies the selected plan, explains disabled decisions and submits only the confirmed plan", async ({
+  page,
+}) => {
+  const plans = structuredClone(proposals);
+  plans[0].actions[0].vehicleId = "veh_101";
+  plans[1].actions[0].vehicleId = "veh_103";
+  const posts: { id: string; body: unknown }[] = [];
+  await page.route("**/api/v1/proposals", (r) => r.fulfill({ json: plans }));
+  await page.route("**/api/v1/proposals/*", (r) =>
+    r.fulfill({
+      json: plans.find(
+        (p) =>
+          p.proposalId ===
+          new URL(r.request().url()).pathname.split("/").at(-1),
+      ),
+      headers: { "Proposal-Audit-Status": "CONFIRMED" },
+    }),
+  );
+  await page.route("**/api/v1/proposals/*/reject", (r) => {
+    const id = new URL(r.request().url()).pathname.split("/").at(-2)!;
+    posts.push({ id, body: r.request().postDataJSON() });
+    const plan = plans.find((p) => p.proposalId === id)!;
+    plan.status = "REJECTED";
+    plan.approval = {
+      required: true,
+      decision: {
+        outcome: "REJECTED",
+        operatorId: "operator_lab",
+        decidedAt: new Date().toISOString(),
+      },
+    };
+    return r.fulfill({
+      json: plan,
+      headers: { "Proposal-Audit-Status": "CONFIRMED" },
+    });
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/");
+  await openReview(page);
+  const detail = page.getByRole("article", { name: "Selected proposal" });
+  await expect(detail.getByRole("heading", { level: 3 })).toHaveText(
+    `Proposal #${proposalReference(plans[0].proposalId)}`,
+  );
+  await expect(
+    detail.getByRole("region", { name: "Actions included in this proposal" }),
+  ).toContainText("Charge API-BIKE-101 to 80%");
+  await expect(
+    detail.getByText(/Enter an operator ID above to enable Approve and Reject/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Approve", exact: true }),
+  ).toBeDisabled();
+  await page.getByLabel("Operator ID", { exact: true }).fill("ada");
+  await expect(page.getByLabel("Operator ID", { exact: true })).toHaveAttribute(
+    "aria-invalid",
+    "true",
+  );
+  await page.getByLabel("Operator ID", { exact: true }).fill("operator_lab");
+  await expect(
+    page.getByRole("button", { name: "Approve", exact: true }),
+  ).toBeEnabled();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(
+    page.getByRole("group", { name: "Confirm decision" }),
+  ).toContainText(`Proposal #${proposalReference(plans[0].proposalId)}`);
+  await page.getByRole("button", { name: /proposal_week5_0002/ }).click();
+  await expect(
+    page.getByRole("group", { name: "Confirm decision" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  const confirmation = page.getByRole("group", { name: "Confirm decision" });
+  await expect(confirmation).toContainText(
+    `Proposal #${proposalReference(plans[1].proposalId)}`,
+  );
+  await expect(confirmation).toContainText("Charge API-BIKE-103 to 80%");
+  expect(posts).toHaveLength(0);
+  await page
+    .getByRole("button", { name: "Confirm decision", exact: true })
+    .click();
+  await expect(detail).toContainText("REJECTED by operator_lab");
+  expect(posts).toEqual([
+    { id: plans[1].proposalId, body: { operatorId: "operator_lab" } },
+  ]);
 });

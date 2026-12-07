@@ -168,4 +168,38 @@ test("real fleet and location SSE plus planner review work together through Dock
     path: test.info().outputPath("recovered-after-offline.png"),
     fullPage: true,
   });
+  // Verify rejection through the same review UI against real proposal storage.
+  await page.getByRole("button", { name: "Proposals", exact: true }).click();
+  const submittedRun = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === "/api/v1/planner/runs" &&
+      r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Run mock planner" }).click();
+  const nextRun = await (await submittedRun).json();
+  await expect(
+    page.getByText(new RegExp(`Run ${nextRun.runId}: COMPLETED`)),
+  ).toBeVisible({ timeout: 60000 });
+  await page.locator(".proposal-select").first().click();
+  const selectedHeading = await page
+    .getByRole("article", { name: "Selected proposal" })
+    .getByRole("heading", { level: 3 })
+    .innerText();
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(
+    page.getByRole("group", { name: "Confirm decision" }),
+  ).toContainText(selectedHeading);
+  await page
+    .getByRole("button", { name: "Confirm decision", exact: true })
+    .click();
+  await expect(
+    page.getByText(/REJECTED by operator_frontend_lab/),
+  ).toBeVisible();
+  await expect(page.getByText(/Audit delivery: Confirmed/)).toBeVisible({
+    timeout: 30000,
+  });
+  await page.screenshot({
+    path: test.info().outputPath("rejected-proposal.png"),
+    fullPage: true,
+  });
 });

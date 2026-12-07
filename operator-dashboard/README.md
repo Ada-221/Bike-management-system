@@ -20,6 +20,12 @@ vehicles; failed service requests never silently become demo data.
   evidence age, validation, source hashes and correlation/run/snapshot IDs.
   An operator ID and explicit confirmation are required to approve or reject.
   Decisions remain advisory: approval never executes fleet operations.
+- Select a proposal card to open its matching review panel. Cards use readable
+  action summaries and a short reference; reviews resolve vehicle names where
+  available. Enter an operator ID (for example `operator_lab` in the local demo)
+  to enable Approve/Reject. The confirmation repeats the selected reference and
+  included actions. One decision applies to the whole proposal, not individual
+  actions; complete IDs and hashes remain under Trace and validation.
 - A mock-planner request uses a retry-stable idempotency key and polls run status.
   Audit delivery is polled separately: HTTP 202 means the decision was saved but
   audit confirmation is pending. A lost decision response triggers readback,
