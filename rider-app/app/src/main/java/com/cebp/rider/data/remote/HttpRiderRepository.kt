@@ -7,9 +7,11 @@ import com.cebp.rider.model.GeoPoint
 import com.cebp.rider.model.Rental
 import com.cebp.rider.model.RentalStatus
 import com.cebp.rider.model.Vehicle
+import com.cebp.rider.model.Zone
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,15 +20,25 @@ import retrofit2.HttpException
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 
-/** [RiderRepository] backed by the fleet-management service's REST API. */
+/**
+ * [RiderRepository] backed by the fleet-management service's REST API.
+ *
+ * Temporary failures that the contract marks as safe to retry (`503 SERVICE_BUSY`,
+ * `409 CONCURRENT_MODIFICATION`) are retried once after a short pause before the rider sees them.
+ * Every request here is safe to repeat: reads, rental start (same Idempotency-Key) and return.
+ */
 class HttpRiderRepository(
     private val api: FleetApi,
     private val riderId: String,
+    /** Waits before the automatic retry. Replaced in tests so they do not sleep. */
+    private val pause: suspend (millis: Long) -> Unit = { delay(it) },
 ) : RiderRepository {
 
     override suspend fun getNearbyVehicles(position: GeoPoint, radiusMeters: Int): List<Vehicle> = call {
         api.listNearbyVehicles(position.latitude, position.longitude, radiusMeters)
     }
+
+    override suspend fun getZones(): List<Zone> = call { api.listZones() }
 
     override suspend fun getVehicle(vehicleId: String): Vehicle? = callOrNullIfMissing {
         api.getVehicle(vehicleId)
@@ -54,8 +66,16 @@ class HttpRiderRepository(
         if (e.code == ErrorCodes.NOT_FOUND) null else throw e
     }
 
-    /** Runs [request] and turns every failure into a [RiderException]. */
+    /** Runs [request], retrying a temporary failure once, and turns every failure into a [RiderException]. */
     private suspend fun <T> call(request: suspend () -> T): T = try {
+        callOnce(request)
+    } catch (e: RiderException) {
+        val waitMillis = e.retryPauseMillis() ?: throw e
+        pause(waitMillis)
+        callOnce(request)
+    }
+
+    private suspend fun <T> callOnce(request: suspend () -> T): T = try {
         request()
     } catch (e: HttpException) {
         throw e.toRiderException()
@@ -71,6 +91,9 @@ class HttpRiderRepository(
             runCatching { json.decodeFromString(ApiError.serializer(), body) }.getOrNull()
         }
         return when {
+            status == 503 -> RiderException.Busy(
+                retryAfterSeconds = response()?.headers()?.get("Retry-After")?.trim()?.toIntOrNull(),
+            )
             status in 400..499 && error != null -> RiderException.Rejected(error.code, error.message)
             status == 404 -> RiderException.Rejected(ErrorCodes.NOT_FOUND, "Not found.")
             else -> RiderException.Unexpected(
@@ -81,13 +104,31 @@ class HttpRiderRepository(
     }
 
     companion object {
+        /** Pause before retrying after `CONCURRENT_MODIFICATION`: the other request is usually done by then. */
+        internal const val CONFLICT_RETRY_PAUSE_MILLIS = 300L
+
+        /** Longest pause the app accepts from Retry-After before giving the decision back to the rider. */
+        internal const val MAX_BUSY_RETRY_PAUSE_MILLIS = 3_000L
+
+        /** How long to wait before the one automatic retry, or null if this failure is not retried. */
+        internal fun RiderException.retryPauseMillis(): Long? = when {
+            this is RiderException.Busy ->
+                ((retryAfterSeconds ?: 1) * 1000L).coerceIn(CONFLICT_RETRY_PAUSE_MILLIS, MAX_BUSY_RETRY_PAUSE_MILLIS)
+            this is RiderException.Rejected && code == ErrorCodes.CONCURRENT_MODIFICATION -> CONFLICT_RETRY_PAUSE_MILLIS
+            else -> null
+        }
+
         internal val json = Json {
             ignoreUnknownKeys = true
             explicitNulls = false
         }
 
         /** Builds the repository for the API at [baseUrl], for example `http://10.0.2.2:8080/api/v1/`. */
-        fun create(baseUrl: String, riderId: String): HttpRiderRepository {
+        fun create(
+            baseUrl: String,
+            riderId: String,
+            pause: suspend (millis: Long) -> Unit = { delay(it) },
+        ): HttpRiderRepository {
             val client = OkHttpClient.Builder()
                 .callTimeout(15, TimeUnit.SECONDS)
                 .addInterceptor { chain ->
@@ -105,7 +146,7 @@ class HttpRiderRepository(
                 .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
                 .build()
                 .create(FleetApi::class.java)
-            return HttpRiderRepository(api, riderId)
+            return HttpRiderRepository(api, riderId, pause)
         }
     }
 }

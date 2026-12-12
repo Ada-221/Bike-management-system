@@ -7,15 +7,20 @@ import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/**
- * Where the rider is. Week 2 uses a fixed synthetic point: the centre of the "Campus" zone from
- * the API contract examples. Device location and area selection are planned for Week 4.
- */
+/** Search settings shared by the list and the map. */
 object RiderLocation {
-    val current = GeoPoint(latitude = 48.2100, longitude = 16.3600)
+    /**
+     * Centre of the demo zone "City Center" (zone_001), where the demo vehicles are. Used by tests
+     * and by the in-memory demo data; the app itself searches from GPS or a chosen area.
+     */
+    val DEMO_POSITION = GeoPoint(latitude = 48.2100, longitude = 16.3600)
+
+    /** The Week 2-3 name of [DEMO_POSITION], still used by the integration test LiveFleetFaultTest on main. */
+    @Deprecated("The app now uses GPS or a chosen area.", ReplaceWith("DEMO_POSITION"))
+    val current: GeoPoint get() = DEMO_POSITION
 
     /** Search radius choices offered to the rider. The contract allows up to 5000 m. */
-    val radiusOptionsMeters = listOf(500, 1000, 2000)
+    val radiusOptionsMeters = listOf(500, 1000, 2000, 5000)
 
     /** The contract's default radius for `GET /vehicles/nearby`. */
     const val DEFAULT_RADIUS_METERS = 1000

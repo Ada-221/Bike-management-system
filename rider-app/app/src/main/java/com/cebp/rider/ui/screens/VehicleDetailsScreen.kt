@@ -43,6 +43,8 @@ private val VEHICLE_CHANGED_CODES = setOf(
     ErrorCodes.VEHICLE_NOT_AVAILABLE,
     ErrorCodes.BATTERY_TOO_LOW,
     ErrorCodes.NOT_FOUND,
+    ErrorCodes.CONFLICT,
+    ErrorCodes.CONCURRENT_MODIFICATION,
 )
 
 @Composable
@@ -73,6 +75,7 @@ fun VehicleDetailsRoute(
                 VehicleDetailsContent(
                     vehicle = vehicle,
                     startEnabled = vehicle.rentable && !submitting,
+                    submitting = submitting,
                     error = error,
                     onStartRental = {
                         submitting = true
@@ -85,6 +88,7 @@ fun VehicleDetailsRoute(
                             } catch (e: RiderException) {
                                 error = e
                                 submitting = false
+                                // Busy and Unreachable keep the key: the next tap repeats the same request.
                                 if (e is RiderException.Rejected) {
                                     idempotencyKey = UUID.randomUUID().toString()
                                     // Show the vehicle's current status next to the refusal.
@@ -112,6 +116,7 @@ fun VehicleDetailsRoute(
 private fun VehicleDetailsContent(
     vehicle: Vehicle,
     startEnabled: Boolean,
+    submitting: Boolean,
     error: RiderException?,
     onStartRental: () -> Unit,
     onGoToRide: () -> Unit,
@@ -144,7 +149,7 @@ private fun VehicleDetailsContent(
             enabled = startEnabled,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(R.string.rental_start))
+            Text(stringResource(if (submitting) R.string.rental_starting else R.string.rental_start))
         }
     }
 }

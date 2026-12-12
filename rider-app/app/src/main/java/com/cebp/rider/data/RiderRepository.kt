@@ -3,6 +3,7 @@ package com.cebp.rider.data
 import com.cebp.rider.model.GeoPoint
 import com.cebp.rider.model.Rental
 import com.cebp.rider.model.Vehicle
+import com.cebp.rider.model.Zone
 
 /**
  * The rider's view of the fleet backend. Screens only depend on this interface.
@@ -15,6 +16,9 @@ interface RiderRepository {
      * (`GET /vehicles/nearby`).
      */
     suspend fun getNearbyVehicles(position: GeoPoint, radiusMeters: Int): List<Vehicle>
+
+    /** The named areas the rider can choose as their position (`GET /zones`). */
+    suspend fun getZones(): List<Zone>
 
     /** The vehicle, or null if it does not exist. */
     suspend fun getVehicle(vehicleId: String): Vehicle?

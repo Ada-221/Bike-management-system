@@ -1,6 +1,8 @@
 package com.cebp.rider
 
 import android.app.Application
+import com.cebp.rider.data.AndroidDeviceLocationSource
+import com.cebp.rider.data.DeviceLocationSource
 import com.cebp.rider.data.FakeRiderRepository
 import com.cebp.rider.data.RiderIdStore
 import com.cebp.rider.data.RiderRepository
@@ -19,4 +21,7 @@ class RiderApplication : Application() {
             HttpRiderRepository.create(backendUrl, RiderIdStore(this).riderId())
         }
     }
+
+    /** The phone's GPS position. */
+    val locationSource: DeviceLocationSource by lazy { AndroidDeviceLocationSource(this) }
 }

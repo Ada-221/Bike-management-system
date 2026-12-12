@@ -7,6 +7,7 @@ import com.cebp.rider.model.RentalStatus
 import com.cebp.rider.model.Vehicle
 import com.cebp.rider.model.VehicleStatus
 import com.cebp.rider.model.VehicleType
+import com.cebp.rider.model.Zone
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -38,6 +39,8 @@ class FakeRiderRepository(
                 .filter { it.distanceMeters!! <= radiusMeters }
                 .sortedBy { it.distanceMeters }
         }
+
+    override suspend fun getZones(): List<Zone> = ZONES
 
     override suspend fun getVehicle(vehicleId: String): Vehicle? = mutex.withLock {
         vehicles[vehicleId]
@@ -127,6 +130,14 @@ class FakeRiderRepository(
         vehicles[vehicleId] = vehicle.withStatus(VehicleStatus.MAINTENANCE_REQUIRED)
     }
 
+    /**
+     * Simulates another rider renting [vehicleId] in the meantime. Used by tests: the vehicle
+     * becomes RENTED, so this rider's start is refused with VEHICLE_NOT_AVAILABLE.
+     */
+    suspend fun rentAsAnotherRider(vehicleId: String) = mutex.withLock {
+        vehicles[vehicleId] = vehicles.getValue(vehicleId).withStatus(VehicleStatus.RENTED)
+    }
+
     private fun activeRental(): Rental? = rentals.values.firstOrNull {
         it.riderId == riderId && it.status == RentalStatus.ACTIVE
     }
@@ -134,16 +145,22 @@ class FakeRiderRepository(
     private fun reject(code: String, message: String): Nothing =
         throw RiderException.Rejected(code, message)
 
-    private companion object {
-        val Vehicle.position get() = GeoPoint(latitude, longitude)
+    companion object {
+        /** The same demo zones as location-service's dev seed (R__dev_zones.sql). */
+        val ZONES = listOf(
+            Zone("zone_001", "City Center", 48.2100, 16.3600, 800),
+            Zone("zone_002", "South Station", 48.1858, 16.3758, 800),
+        )
 
-        fun Vehicle.withStatus(status: VehicleStatus) = copy(
+        private val Vehicle.position get() = GeoPoint(latitude, longitude)
+
+        private fun Vehicle.withStatus(status: VehicleStatus) = copy(
             status = status,
             rentable = status == VehicleStatus.AVAILABLE &&
                 batteryPercent >= MIN_RENTABLE_BATTERY_PERCENT,
         )
 
-        fun vehicle(
+        private fun vehicle(
             id: String,
             label: String,
             type: VehicleType,
@@ -166,11 +183,12 @@ class FakeRiderRepository(
         ).withStatus(status)
 
         /**
-         * Around the Campus point in [RiderLocation]. ES-002 has too little battery, so, as in the
+         * Around the City Center zone ([RiderLocation.DEMO_POSITION]). ES-002 has too little battery, so, as in the
          * backend, it waits in maintenance; ES-003 has a fault; EB-003 is about 1.5 km away, so it
          * only appears with the 2 km radius; EB-002's battery reading is 40 minutes old.
+         * ES-004 waits at South Station, about 2.8 km away, so it shows when that area is chosen.
          */
-        fun seedVehicles(now: Instant): List<Vehicle> {
+        private fun seedVehicles(now: Instant): List<Vehicle> {
             fun ago(minutes: Long) = now.minus(Duration.ofMinutes(minutes))
             return listOf(
                 vehicle("veh_001", "EB-001", VehicleType.E_BIKE, 92, VehicleStatus.AVAILABLE, 48.2102, 16.3598, ago(2)),
@@ -179,6 +197,7 @@ class FakeRiderRepository(
                 vehicle("veh_004", "ES-002", VehicleType.E_SCOOTER, 18, VehicleStatus.MAINTENANCE_REQUIRED, 48.2095, 16.3612, ago(5)),
                 vehicle("veh_005", "ES-003", VehicleType.E_SCOOTER, 64, VehicleStatus.MAINTENANCE_REQUIRED, 48.2110, 16.3590, ago(10)),
                 vehicle("veh_006", "EB-003", VehicleType.E_BIKE, 85, VehicleStatus.AVAILABLE, 48.2235, 16.3600, ago(1)),
+                vehicle("veh_007", "ES-004", VehicleType.E_SCOOTER, 71, VehicleStatus.AVAILABLE, 48.1862, 16.3751, ago(3)),
             )
         }
     }

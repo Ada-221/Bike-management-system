@@ -31,12 +31,15 @@ val VehicleStatus.labelRes: Int
 val RiderException.messageRes: Int
     get() = when (this) {
         is RiderException.Unreachable -> R.string.error_unreachable
+        is RiderException.Busy -> R.string.error_busy
         is RiderException.Unexpected -> R.string.error_unexpected
         is RiderException.Rejected -> when (code) {
             ErrorCodes.NOT_FOUND -> R.string.error_not_found
             ErrorCodes.VEHICLE_NOT_AVAILABLE -> R.string.error_vehicle_not_available
             ErrorCodes.BATTERY_TOO_LOW -> R.string.error_battery_too_low
             ErrorCodes.RIDER_HAS_ACTIVE_RENTAL -> R.string.error_rider_has_active_rental
+            // Two requests met on the same vehicle; the app already retried once without success.
+            ErrorCodes.CONFLICT, ErrorCodes.CONCURRENT_MODIFICATION -> R.string.error_conflict
             // The app built a request the server could not accept: not something the rider can fix.
             ErrorCodes.VALIDATION_ERROR, ErrorCodes.MISSING_IDEMPOTENCY_KEY -> R.string.error_invalid_request
             else -> R.string.error_rejected

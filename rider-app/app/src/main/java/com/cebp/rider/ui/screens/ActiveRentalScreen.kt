@@ -24,7 +24,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.cebp.rider.R
 import com.cebp.rider.data.RiderException
-import com.cebp.rider.data.RiderLocation
 import com.cebp.rider.data.RiderRepository
 import com.cebp.rider.model.RentalStatus
 import com.cebp.rider.model.VehicleStatus
@@ -37,6 +36,7 @@ import com.cebp.rider.ui.components.durationText
 import com.cebp.rider.ui.components.messageRes
 import com.cebp.rider.ui.components.rememberLoad
 import com.cebp.rider.ui.components.toLocalTimeText
+import com.cebp.rider.ui.location.RiderPositionState
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 fun ActiveRentalRoute(
     rentalId: String,
     repository: RiderRepository,
+    position: RiderPositionState,
     onBack: () -> Unit,
     onRentalEnded: (rentalId: String) -> Unit,
 ) {
@@ -82,7 +83,10 @@ fun ActiveRentalRoute(
                             try {
                                 // Returning is idempotent, so a retry after a network failure is safe.
                                 onRentalEnded(
-                                    repository.endRental(loaded.rental.id, RiderLocation.current).id,
+                                    repository.endRental(
+                                        loaded.rental.id,
+                                        position.returnPoint(loaded.rental, loaded.vehicle),
+                                    ).id,
                                 )
                             } catch (e: RiderException) {
                                 error = e
@@ -136,7 +140,7 @@ private fun ActiveRideContent(
             enabled = !submitting,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(stringResource(R.string.rental_end))
+            Text(stringResource(if (submitting) R.string.rental_returning else R.string.rental_end))
         }
     }
 }
