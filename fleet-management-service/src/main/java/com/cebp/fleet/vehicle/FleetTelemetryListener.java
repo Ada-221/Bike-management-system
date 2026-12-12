@@ -35,7 +35,7 @@ class FleetTelemetryListener {
 
     @Bean
     CommonErrorHandler fleetKafkaErrorHandler(KafkaTemplate<String, String> kafka,
-                                              @Value("${fleet.kafka.dead-letter-enabled:false}") boolean deadLetter,
+                                              @Value("${fleet.kafka.dead-letter-enabled:true}") boolean deadLetter,
                                               @Value("${fleet.kafka.retry-interval-ms:5000}") long retryIntervalMs) {
         return FleetKafkaErrorHandling.build(kafka, deadLetter, retryIntervalMs);
     }

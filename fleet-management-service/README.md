@@ -71,15 +71,17 @@ can still commit while Kafka is unavailable. Delivery retries with the original
 event ID after the broker recovers. On Docker 29, a local Maven test run may
 require `mvn "-Dapi.version=1.44" verify`.
 
-## Telemetry error handling (draft)
+## Telemetry error handling
 
 Records on `fleet.vehicle` that fail validation (`IllegalArgumentException`) can never succeed.
-With `fleet.kafka.dead-letter-enabled=true` (env `FLEET_KAFKA_DEAD_LETTER_ENABLED`) they are
+With `fleet.kafka.dead-letter-enabled` (env `FLEET_KAFKA_DEAD_LETTER_ENABLED`, **on by default**) they are
 published to `fleet.vehicle.DLT` and the consumer continues. Transient failures (database or
-Kafka unavailable) are still retried every `fleet.kafka.retry-interval-ms` (5000) without limit.
-The flag is off by default, which keeps the previous behavior of retrying every failure forever.
-Compose creates the `fleet.vehicle.DLT` topic. The policy is a proposal: see
-[the dead-letter draft](../docs/integration/dead-letter-draft.md).
+Kafka unavailable) and readings for a vehicle that is not registered yet are still retried every
+`fleet.kafka.retry-interval-ms` (5000) without limit, as before. Set the flag to `false` to get the old
+behavior of retrying every failure forever.
+Compose creates the `fleet.vehicle.DLT` topic. If that topic does not exist, publishing to it fails and the
+partition blocks again, so a deployment without Compose must create the topic first.
+See [the dead-letter draft](../docs/integration/dead-letter-draft.md).
 
 Unknown telemetry fields are ignored. The zone list is cached for
 `fleet.zone-cache-ttl-seconds` (60); zones are read-only in this service.
@@ -96,3 +98,18 @@ means the row's event must be older than the Kafka retention of `fleet.vehicle` 
 window or consumer-group offset reset. If a row is deleted early and the event is redelivered, the
 duplicate is processed again and the conflicting-content check is lost. Until retention is
 bounded, monitor the table size instead.
+
+## Operator key (optional, off by default)
+
+Set `FLEET_OPERATOR_API_KEY` to turn on a shared key for operator writes. Blank means off, which is the default and
+keeps the previous behaviour. When it is on, these need the header `X-Operator-Key`:
+
+- `POST /vehicles`, `PATCH /vehicles/{vehicleId}`
+- `POST /vehicles/{vehicleId}/maintenance`, `PATCH /maintenance/{id}`
+- `GET /rentals` when no `riderId` is given
+
+A missing or wrong key gets `401` with code `UNAUTHORIZED`, and nothing is changed. Everything else stays open.
+
+Limits, on purpose: one shared key for all operators, no operator identity, no rider ownership check, and no
+protection beyond what plain HTTP gives unless a TLS proxy sits in front. The key is never logged. Compose and the
+API spec do not yet list this variable or the `401` response; the team adds those if they agree to the feature.

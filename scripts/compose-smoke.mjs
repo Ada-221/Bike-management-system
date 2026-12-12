@@ -1,7 +1,7 @@
 // Exercise real REST and telemetry producers with isolated Compose volumes.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -10,7 +10,7 @@ const project = `week3-smoke-${Date.now()}-${process.pid}`;
 const output = path.join(root, 'build', project);
 mkdirSync(output, { recursive: true });
 const override = path.join(output, 'override.yaml');
-writeFileSync(override, `services:\n${['postgres', 'kafka', 'fleet-management-service', 'location-service', 'operator-dashboard', 'ai-mcp-schema-viewer', 'ai-mcp-service'].map(s => `  ${s}:\n    ports: !reset []${s === 'ai-mcp-service' ? '\n    environment:\n      MCP_BACKEND_EVENT_CONTRACT: fleet-week3-v1\n      MCP_AREA_ZONE_MAP_JSON: \'{"area_center":"zone_001","area_south":"zone_002"}\'' : ''}`).join('\n')}\n`);
+writeFileSync(override, `services:\n${['postgres', 'kafka', 'fleet-management-service', 'operator-dashboard', 'ai-mcp-schema-viewer', 'ai-mcp-service'].map(s => `  ${s}:\n    ports: !reset []${s === 'ai-mcp-service' ? '\n    environment:\n      MCP_BACKEND_EVENT_CONTRACT: fleet-week3-v1\n      MCP_AREA_ZONE_MAP_JSON: \'{"area_center":"zone_001","area_south":"zone_002"}\'' : ''}`).join('\n')}\n`);
 const base = ['compose', '--project-name', project, '--env-file', '.env.example', '-f', 'compose.yaml', '-f', override];
 let sequence = 0;
 async function compose(args, { allowFailure = false } = {}) {
@@ -27,6 +27,24 @@ async function compose(args, { allowFailure = false } = {}) {
   return result.stdout;
 }
 const exercise = (mode) => compose(['exec', '-T', 'ai-mcp-service', 'node', 'scripts/kafka-smoke.mjs', mode]);
+// location-service is configured here, apart from the other services above. It owns the zones, so the
+// staging zone 'zone_stage' used by the AI/MCP checks has to be seeded in its database too.
+const zoneSeed = path.join(output, 'smoke-seed');
+mkdirSync(zoneSeed, { recursive: true });
+writeFileSync(path.join(zoneSeed, 'R__smoke_zone.sql'), `INSERT INTO zones (id, name, center_latitude, center_longitude, radius_meters)
+VALUES ('zone_stage', 'Smoke staging', 48.25, 16.42, 300) ON CONFLICT (id) DO NOTHING;
+`);
+appendFileSync(override, [
+  '  location-service:',
+  '    ports: !reset []',
+  '    environment:',
+  '      SPRING_FLYWAY_LOCATIONS: classpath:db/migration,classpath:db/dev-seed,filesystem:/smoke-seed',
+  '    volumes:',
+  '      - type: bind',
+  `        source: ${JSON.stringify(zoneSeed)}`,
+  '        target: /smoke-seed',
+  '',
+].join('\n'));
 try {
   await compose(['--profile', 'telemetry', 'config', '--quiet']);
   console.log(`Building isolated ${project}; logs: ${output}`);

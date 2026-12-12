@@ -21,7 +21,7 @@ public class OutboxEventPublisher implements EventPublisher {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void publish(String topic, String key, Object event) {
-        FleetEvent fleetEvent = (FleetEvent) event;
+        OutboxRecord fleetEvent = (OutboxRecord) event;
         try {
             jdbc.update("""
                     insert into fleet_outbox (event_id, topic, vehicle_id, body, state_revision)

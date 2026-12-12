@@ -5,6 +5,7 @@ import com.cebp.location.common.ApiException;
 import com.cebp.location.common.ErrorCode;
 import com.cebp.location.common.NotFoundException;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -60,8 +61,20 @@ class LocationController {
                 List.of(new ApiError.Detail(field, issue)));
     }
 
+    /** Vehicle IDs as in api/fleet-api.yaml (VehicleId). A malformed one is a 400, never a 404. */
+    private static final Pattern VEHICLE_ID = Pattern.compile("^veh_[A-Za-z0-9_-]+$");
+
+    private static String requireVehicleId(String vehicleId) {
+        if (!VEHICLE_ID.matcher(vehicleId).matches()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_ERROR, "Request validation failed.",
+                    List.of(new ApiError.Detail("vehicleId", "has an invalid format")));
+        }
+        return vehicleId;
+    }
+
     @GetMapping("/{vehicleId}")
     VehicleLocation get(@PathVariable String vehicleId) {
+        requireVehicleId(vehicleId);
         return store.find(vehicleId).orElseThrow(() -> new NotFoundException("Location of " + vehicleId + " not found."));
     }
 }

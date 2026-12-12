@@ -1,5 +1,6 @@
 package com.cebp.fleet.vehicle;
 
+import com.cebp.fleet.common.Ids;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -29,6 +30,7 @@ public class MaintenanceController {
     @PostMapping("/vehicles/{vehicleId}/maintenance")
     public ResponseEntity<MaintenanceService.Record> report(@PathVariable String vehicleId,
                                                             @Valid @RequestBody ReportRequest request) {
+        Ids.require("vehicleId", vehicleId, Ids.VEHICLE);
         MaintenanceService.Report result = service.report(vehicleId, request.reason(), request.faultCode(), request.description());
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.record());
     }
@@ -38,11 +40,13 @@ public class MaintenanceController {
                                                 @RequestParam(required = false) MaintenanceService.Status status,
                                                 @RequestParam(required = false) MaintenanceService.Reason reason,
                                                 @RequestParam(required = false) Integer limit) {
+        Ids.optional("vehicleId", vehicleId, Ids.VEHICLE);
         return service.list(vehicleId, status, reason, limit);
     }
 
     @PatchMapping("/maintenance/{id}")
     public MaintenanceService.Record update(@PathVariable String id, @Valid @RequestBody UpdateRequest request) {
+        Ids.require("id", id, Ids.MAINTENANCE);
         return service.update(id, request.status(), request.description());
     }
 }

@@ -5,6 +5,7 @@ import com.cebp.fleet.common.ConflictException;
 import com.cebp.fleet.common.ErrorCode;
 import com.cebp.fleet.common.IdGenerator;
 import com.cebp.fleet.common.NotFoundException;
+import com.cebp.fleet.demand.DemandRecorder;
 import com.cebp.fleet.event.Topics;
 import com.cebp.fleet.vehicle.FleetState;
 import com.cebp.fleet.vehicle.MaintenanceService;
@@ -50,15 +51,17 @@ class RentalService {
     private final IdGenerator ids;
     private final ZoneAssigner zones;
     private final Clock clock;
+    private final DemandRecorder demand;
 
     RentalService(JdbcTemplate jdbc, FleetState fleet, MaintenanceService maintenance, IdGenerator ids,
-                  ZoneAssigner zones, Clock clock) {
+                  ZoneAssigner zones, Clock clock, DemandRecorder demand) {
         this.jdbc = jdbc;
         this.fleet = fleet;
         this.maintenance = maintenance;
         this.ids = ids;
         this.zones = zones;
         this.clock = clock;
+        this.demand = demand;
     }
 
     @Transactional
@@ -125,6 +128,7 @@ class RentalService {
                 update rentals set status = 'COMPLETED', ended_at = ?, end_latitude = ?, end_longitude = ?,
                                    end_battery_percent = ? where id = ?
                 """, Timestamp.from(endedAt), latitude, longitude, vehicle.getBatteryPercent(), id);
+        demand.completed(id);
 
         String eventId = ids.nextEventId();
         Map<String, Object> details = new LinkedHashMap<>(Map.of("rentalId", id, "riderId", rental.riderId(),

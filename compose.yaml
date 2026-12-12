@@ -25,7 +25,8 @@ services:
       FLEET_DB_USER: fleet
       FLEET_DB_PASSWORD: ${POSTGRES_PASSWORD:-fleet}
       FLEET_KAFKA_ENABLED: "true"
-      FLEET_KAFKA_DEAD_LETTER_ENABLED: ${FLEET_KAFKA_DEAD_LETTER_ENABLED:-false}
+      FLEET_KAFKA_DEAD_LETTER_ENABLED: ${FLEET_KAFKA_DEAD_LETTER_ENABLED:-true}
+      FLEET_DEMAND_ENABLED: ${FLEET_DEMAND_ENABLED:-false}
       # Zones and nearby candidates come from location-service; fleet degrades gracefully if it is down.
       FLEET_LOCATION_SERVICE_BASE_URL: http://location-service:8084/api/v1
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092

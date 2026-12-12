@@ -1,5 +1,6 @@
 package com.cebp.fleet.vehicle;
 
+import com.cebp.fleet.common.Ids;
 import com.cebp.fleet.vehicle.dto.VehicleCreateRequest;
 import com.cebp.fleet.vehicle.dto.VehicleResponse;
 import com.cebp.fleet.vehicle.dto.VehicleUpdateRequest;
@@ -42,11 +43,13 @@ public class VehicleController {
                                       @RequestParam(required = false) String zoneId,
                                       @RequestParam(required = false) Integer maxBattery,
                                       @RequestParam(required = false) Integer limit) {
+        Ids.optional("zoneId", zoneId, Ids.ZONE);
         return service.list(status, zoneId, maxBattery, limit).stream().map(mapper::toResponse).toList();
     }
 
     @GetMapping("/{vehicleId}")
     public VehicleResponse get(@PathVariable String vehicleId) {
+        Ids.require("vehicleId", vehicleId, Ids.VEHICLE);
         return mapper.toResponse(service.get(vehicleId));
     }
 
@@ -63,6 +66,7 @@ public class VehicleController {
     @PatchMapping("/{vehicleId}")
     public VehicleResponse update(@PathVariable String vehicleId,
                                   @Valid @RequestBody VehicleUpdateRequest request) {
+        Ids.require("vehicleId", vehicleId, Ids.VEHICLE);
         return mapper.toResponse(service.rename(vehicleId, request.label()));
     }
 }

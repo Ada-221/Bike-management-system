@@ -86,4 +86,15 @@ class FleetKafkaErrorHandlingTest {
     private static ListenerExecutionFailedException failure(Throwable cause) {
         return new ListenerExecutionFailedException("listener failed", cause);
     }
+
+    @Test
+    void unknownVehicleIsRetriedNotReportedAsAnInvalidRecord() {
+        FleetTelemetry telemetry = mock(FleetTelemetry.class);
+        FleetTelemetryListener listener = new FleetTelemetryListener(telemetry);
+
+        doThrow(new UnknownVehicleException("veh_001", "evt_1")).when(telemetry).consume("veh_001", "{bad");
+        assertThatThrownBy(() -> listener.consume(record))
+                .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(InvalidTelemetryRecordException.class);
+    }
 }
