@@ -18,3 +18,14 @@ telemetry:
     vehicle-id: ${TELEMETRY_SIMULATOR_VEHICLE_ID:veh_001}
     start-at: ${TELEMETRY_SIMULATOR_START_AT:}
     replay-at: ${TELEMETRY_SIMULATOR_REPLAY_AT:2026-11-05T20:00:00Z}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
+
+logging:
+  structured:
+    format:
+      console: ${TELEMETRY_LOG_FORMAT:}

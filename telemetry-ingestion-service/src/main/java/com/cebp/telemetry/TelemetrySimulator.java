@@ -8,7 +8,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -27,13 +31,20 @@ class TelemetrySimulator implements ApplicationRunner {
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor();
 
+    private static final Logger log = LoggerFactory.getLogger(TelemetrySimulator.class);
+    private long published;
+    private final Counter successful;
+    private final Counter failed;
     private int battery = 100;
 
     TelemetrySimulator(TelemetryIngestion ingestion,
                        @Value("${telemetry.simulator.vehicle-id:veh_001}") String vehicleId,
                        @Value("${telemetry.simulator.scenario:baseline}") String scenario,
                        @Value("${telemetry.simulator.start-at:}") String fixedStart,
-                       @Value("${telemetry.simulator.replay-at:2026-11-05T20:00:00Z}") String replayAt) {
+                       @Value("${telemetry.simulator.replay-at:2026-11-05T20:00:00Z}") String replayAt,
+                       MeterRegistry registry) {
+        this.successful = registry.counter("telemetry.simulator.readings", "scenario", scenario, "result", "success");
+        this.failed = registry.counter("telemetry.simulator.readings", "scenario", scenario, "result", "failure");
         this.ingestion = ingestion;
         this.vehicleId = vehicleId;
         this.scenario = scenario;
@@ -44,7 +55,7 @@ class TelemetrySimulator implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) throws Exception {
 
-        if ("continuous".equals(scenario)) {
+        if ("continuous".equals(scenario) || "route-following".equals(scenario)) {
             runContinuous();
             return;
         }
@@ -62,7 +73,7 @@ class TelemetrySimulator implements ApplicationRunner {
 
         if ("fault".equals(scenario)) {
             ingestion.publishFault(vehicleId, start, "BRAKE_SENSOR", "Simulated brake sensor fault").get();
-            System.out.println("Published fault telemetry for " + vehicleId);
+            log.atInfo().addKeyValue("vehicleId", vehicleId).log("fault_published");
             return;
         }
 
@@ -76,9 +87,9 @@ class TelemetrySimulator implements ApplicationRunner {
                 ingestion.publish(reading).get();
             }
 
-            System.out.println("Published " + scenario + " telemetry for " + reading.vehicleId()
-                    + " measured at " + reading.measuredAt()
-                    + " with battery " + reading.batteryPercent() + "%");
+            log.atInfo().addKeyValue("scenario", scenario).addKeyValue("vehicleId", vehicleId)
+                    .addKeyValue("measuredAt", reading.measuredAt())
+                    .addKeyValue("batteryPercent", reading.batteryPercent()).log("telemetry_published");
         }
     }
 
@@ -90,26 +101,35 @@ class TelemetrySimulator implements ApplicationRunner {
                 Thread.currentThread().interrupt();
                 scheduler.shutdown();
             } catch (Exception e) {
-                System.err.println("Telemetry publishing failed: "
-                        + e.getMessage());
+                log.atWarn().setCause(e).addKeyValue("scenario", scenario).addKeyValue("vehicleId", vehicleId)
+                        .addKeyValue("failures", (long) failed.count()).log("telemetry_failed");
             }
         }, 0, 5, TimeUnit.SECONDS);
     }
 
     void publishContinuousReading() throws Exception {
-        TelemetryMeasurement reading = new TelemetryMeasurement(
-                vehicleId,
-                Instant.now(),
-                battery,
-                new BigDecimal("48.2102"),
-                new BigDecimal("16.3598")
-        );
+        Instant now = Instant.now();
+        TelemetryMeasurement reading = "route-following".equals(scenario)
+                ? TelemetryScenarios.routeReading(vehicleId, now, battery, published)
+                : new TelemetryMeasurement(vehicleId, now, battery,
+                        new BigDecimal("48.2102"), new BigDecimal("16.3598"));
 
-        ingestion.publish(reading).get();
-
-        System.out.println("Published continuous telemetry for "
-                + vehicleId + " with battery " + battery + "%");
-
+        // Advance only after both Kafka sends have completed successfully.
+        try {
+            ingestion.publish(reading).get();
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception error) {
+            failed.increment();
+            throw error;
+        }
+        published++;
+        successful.increment();
+        log.atInfo().addKeyValue("scenario", scenario).addKeyValue("vehicleId", vehicleId)
+                .addKeyValue("measuredAt", now).addKeyValue("latitude", reading.latitude())
+                .addKeyValue("longitude", reading.longitude()).addKeyValue("batteryPercent", battery)
+                .addKeyValue("published", published).addKeyValue("failures", (long) failed.count())
+                .log("telemetry_published");
         battery = Math.max(0, battery - 1);
     }
 

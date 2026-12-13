@@ -1,12 +1,12 @@
 
-# Telemetry Ingestion Service — Week 4
+# Telemetry Ingestion Service — Week 5
 
 This service publishes `VehicleBatteryUpdated`, `VehicleLocationUpdated`, and
 `VehicleFaultReported` records to Kafka topic `fleet.vehicle`, keyed by vehicle ID.
 The producer validates readings before sending. The fleet backend applies events
 to the database, deduplicates IDs, and ignores stale measurements.
 
-## Run unit tests
+## Run unit and embedded Kafka tests
 
 From the repository root:
 
@@ -62,6 +62,7 @@ Available scenarios:
 - `continuous`: continuously publishes battery and location events with a
   5-second delay between completed publishing cycles. Battery starts at 100%
   and gradually decreases to 0%. Stop with Ctrl+C.
+- `route-following`: continuous movement along eight GPS points (see below).
 - `low-battery`: publishes deterministic battery readings of 25%, 15%, 10%,
   and 5%.
 
@@ -128,7 +129,7 @@ This behavior was verified during local integration testing.
 
 The existing fleet consumer supports the `fleet.vehicle.DLT` topic.
 
-The dead-letter policy is disabled by default and can be enabled for local
+In the Week 3 fleet consumer the dead-letter policy is disabled by default and can be enabled for local
 integration testing with:
 
 ```bash
@@ -184,16 +185,24 @@ See `docs/integration/dead-letter-draft.md` for the proposed policy.
 Message loss and duplicate counts during broker recovery were not
 independently verified.
 
-### Pending integration decision
+### Week 5 demand handoff
 
-`DemandRecorded` publishing remains pending agreement between Persons 2 and 5.
+The synthetic demand publisher and topic setup come from Alexandra Pescaru's
+AI/MCP branch at `ea44ed2`. They are opt-in. To run the publisher in isolation
+with a fresh Compose project, use the following command from the repo root.
 
-The open decision is whether demand should be published by the simulator
-or derived by MCP from `RentalStarted` events.
+```bash
+MCP_WEEK4_TOPICS=true TELEMETRY_SYNTHETIC_DEMAND_ENABLED=true \
+  docker compose --profile telemetry up --build telemetry
+```
 
-See Q4 in `docs/backend/domain-model.md`.
-
-No new demand topic or event schema has been introduced.
+With the default zones, expect COMPLETED and UNSERVED each UTC minute for
+zone_002. On the hour, also expect a completion in zone_001 and an unserved
+request outside the zones. The fleet.demand key is the pickup zone. Retries
+reuse IDs derived from the UTC minute, zone and outcome. Keep a single source
+per deployment. For an integrated synthetic demo, select MCP_DEMAND_SOURCE=SYNTHETIC
+on the AI/MCP branch and leave fleet demand disabled. For REAL demand, disable
+the synthetic publisher and coordinate cutover with the backend owner.
 
 ## Constraints
 
@@ -202,3 +211,66 @@ bounds. The shared telemetry.schema.json currently allows longer IDs; do not
 relax the consumer-facing limit without coordinating contract updates.
 
 The `fleet.vehicle` topic, record key and schemaVersion `1.0` stay unchanged.
+
+## Week 5 route-following demo
+
+From the repository root, choose a vehicle already registered in the fleet.
+
+```bash
+TELEMETRY_SIMULATOR_ENABLED=true TELEMETRY_SIMULATOR_SCENARIO=route-following TELEMETRY_SIMULATOR_VEHICLE_ID=veh_001 docker compose --profile telemetry up --build telemetry
+```
+
+The simulator sends the first reading immediately and waits five seconds after
+each attempt. It follows eight synthetic GPS points around the Vienna sample
+location, then loops. Battery decreases by one percentage point per successful
+reading down to zero. The original continuous scenario keeps its fixed location.
+
+Check the telemetry_published logs for changing coordinates and the same vehicleId.
+The published and failures counters cover readings in this process only.
+If a send fails, the next attempt uses the same point and battery with a fresh
+timestamp. A partial failure can still deliver one event. The pair is not atomic.
+To verify integration, run the fleet consumer and dashboard and watch the selected
+vehicle return to its starting point on the ninth update.
+
+## Monitoring and recovery
+
+Set TELEMETRY_LOG_FORMAT=logstash for JSON console logs. Continuous and
+route-following modes record one Micrometer counter per scenario and result
+(success or failure). A successful reading requires both acknowledgements.
+The route index stays unchanged on failure. Interrupting shutdown does not
+count as a failed publish.
+
+To inspect the counters locally, start the service with a loopback port
+mapping instead of the route command above. Substitute a registered ID.
+
+```bash
+docker compose --profile telemetry run --rm -p 127.0.0.1:18080:8080 \
+  -e TELEMETRY_LOG_FORMAT=logstash -e TELEMETRY_SIMULATOR_ENABLED=true \
+  -e TELEMETRY_SIMULATOR_SCENARIO=route-following \
+  -e TELEMETRY_SIMULATOR_VEHICLE_ID=veh_001 telemetry
+# In another terminal
+curl -fsS 'http://127.0.0.1:18080/actuator/metrics/telemetry.simulator.readings?tag=result:success'
+```
+
+For an isolated recovery check, stop Kafka with `docker compose stop kafka`,
+then use `docker compose start kafka`. Check for new readings after recovery.
+A short outage may be covered by producer retries. Compare event IDs and
+offsets before claiming loss-free delivery. Keep fleet.vehicle.DLT available
+when dead-letter routing is enabled. Diagnose unknown vehicle IDs before
+replaying records, as the Week 5 fleet consumer retries those indefinitely.
+
+## Repeat the Week 5 checks
+
+From the repository root with a JDK 17 and Maven:
+
+```bash
+mvn -B -f telemetry-ingestion-service/pom.xml clean verify
+mvn -B -f fleet-management-service/pom.xml -Dtest=FleetKafkaErrorHandlingTest,FleetRetryBrokerTest test
+```
+
+The telemetry tests use embedded Kafka for route and synthetic demand records.
+The separate fleet test uses the real Spring Kafka listener and error handler
+with dead-letter routing explicitly enabled and a 100 ms retry delay. A mock
+of the telemetry processing service injects a temporary failure and an invalid
+record error. The test checks redelivery, dead-letter key and value, and
+progress to the next record. It does not exercise PostgreSQL or the dashboard.
