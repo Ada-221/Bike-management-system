@@ -115,13 +115,17 @@ services:
 
   kafka-topics:
     image: apache/kafka:4.1.1
+    environment:
+      MCP_WEEK4_TOPICS: ${MCP_WEEK4_TOPICS:-false}
     depends_on:
       kafka:
         condition: service_healthy
     entrypoint: ["/bin/bash", "-ec"]
     command:
       - |
-        for topic in fleet.vehicle fleet.rental fleet.maintenance fleet.vehicle.DLT; do
+        topics="fleet.vehicle fleet.rental fleet.maintenance fleet.vehicle.DLT"
+        if [ "$$MCP_WEEK4_TOPICS" = "true" ]; then topics="$$topics fleet.demand fleet.proposal"; fi
+        for topic in $$topics; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1 --config cleanup.policy=delete --config retention.ms=-1
         done
 
@@ -131,7 +135,13 @@ services:
       context: ./telemetry-ingestion-service
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TELEMETRY_SIMULATOR_SCENARIO: ${TELEMETRY_SIMULATOR_SCENARIO:-baseline}
+      TELEMETRY_SIMULATOR_VEHICLE_ID: ${TELEMETRY_SIMULATOR_VEHICLE_ID:-veh_001}
+      TELEMETRY_LOG_FORMAT: ${TELEMETRY_LOG_FORMAT:-}
       TELEMETRY_SIMULATOR_ENABLED: ${TELEMETRY_SIMULATOR_ENABLED:-false}
+      TELEMETRY_SYNTHETIC_DEMAND_ENABLED: ${TELEMETRY_SYNTHETIC_DEMAND_ENABLED:-false}
+      TELEMETRY_SYNTHETIC_DEMAND_CENTER_ZONE: ${TELEMETRY_SYNTHETIC_DEMAND_CENTER_ZONE:-zone_001}
+      TELEMETRY_SYNTHETIC_DEMAND_TARGET_ZONE: ${TELEMETRY_SYNTHETIC_DEMAND_TARGET_ZONE:-zone_002}
     depends_on:
       kafka:
         condition: service_healthy
