@@ -51,7 +51,7 @@ try {
   await compose(['--profile', 'telemetry', 'build']);
   await compose(['up', '-d', '--wait', '--wait-timeout', '240']);
   await compose(['run', '--rm', '--no-deps', 'ai-mcp-service', 'npm', 'run', 'rebuild'], { expectedError: /State directory already locked/ });
-  await compose(['exec', '-T', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'fleet', '-d', 'fleet', '-c',
+  await compose(['exec', '-T', 'location-postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'location', '-d', 'location', '-c',
     "INSERT INTO zones (id, name, center_latitude, center_longitude, radius_meters) VALUES ('zone_stage', 'Smoke staging', 48.25, 16.42, 300)"]);
   await compose(['--profile', 'telemetry', 'up', '-d', 'telemetry']);
   await exercise('seed');

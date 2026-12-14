@@ -151,4 +151,3 @@ class AndroidDeviceLocationSource(context: Context) : DeviceLocationSource {
         const val UPDATE_MIN_DISTANCE_METERS = 10f
     }
 }
-
