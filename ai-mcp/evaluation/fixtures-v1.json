@@ -1,0 +1,28 @@
+{
+  "version": "1.0.0",
+  "startedAt": "2026-11-16T10:00:00.000Z",
+  "areaMap": {"area_center":"zone_001","area_south":"zone_002","area_stage":"zone_stage"},
+  "capacities": {"area_center":10,"area_south":2,"area_stage":1},
+  "stagingArea": "area_stage",
+  "rules": {"chargeBelow":30,"serviceableAt":30,"moveAt":40,"sourceReserve":1,"actionLimit":5,"minimumBenefit":1},
+  "horizonMinutes": 60,
+  "chargeCompletionMinutes": 60,
+  "scenarios": [
+    {"id":"no_vehicles","fleet":[],"demand":[0,1,0,0],"low":[],"supply":[[],[],[]],"actions":[]},
+    {"id":"no_demand","fleet":[["one",90,0],["two",80,0]],"demand":[0,0,0,0],"low":[],"supply":[["one","two"],[],[]],"actions":[]},
+    {"id":"thresholds","fleet":[["zero",0,0],["one",1,0],["full",100,0],["near",99,0],["edge",29,0],["floor",30,0],["move",40,0]],"demand":[0,0,0,0],"low":["zero","one","edge"],"supply":[["floor","full","move","near"],[],[]],"actions":[["CHARGE","zero","area_center"],["CHARGE","one","area_center"],["CHARGE","edge","area_center"]]},
+    {"id":"balanced","fleet":[["one",90,0],["two",80,1]],"demand":[1,1,0,0],"low":[],"supply":[["one"],["two"],[]],"actions":[]},
+    {"id":"single_deficit","fleet":[["one",90,0],["two",80,0],["three",30,0]],"demand":[1,3,0,0],"low":[],"supply":[["one","three","two"],[],[]],"actions":[["REDISTRIBUTE","one","area_center","area_south"]]},
+    {"id":"competing","fleet":[["one",100,0],["two",90,0],["three",80,0],["four",40,0]],"demand":[0,5,0,3],"low":[],"supply":[["four","one","three","two"],[],[]],"actions":[["REDISTRIBUTE","one","area_center","area_south"],["REDISTRIBUTE","two","area_center","area_south"],["REDISTRIBUTE","three","area_center","area_stage"]]},
+    {"id":"reserve","fleet":[["one",100,0],["two",90,0]],"demand":[1,2,0,0],"low":[],"supply":[["one","two"],[],[]],"actions":[]},
+    {"id":"unavailable","fleet":[["fix",1,0,"MAINTENANCE_REQUIRED"],["out",99,0,"MAINTENANCE_REQUIRED"],["use",2,0,"RENTED"],["off",3,null]],"demand":[0,2,0,0],"low":["fix","use","off"],"supply":[[],[],[]],"actions":[]},
+    {"id":"replayed_updates","fleet":[["one",90,0],["two",90,0],["fix",90,0]],"expectedFleet":[["one",12,0,"AVAILABLE","2026-11-16T09:59:00.000Z"],["two",90,0],["fix",90,0,"MAINTENANCE_REQUIRED"]],"events":[["battery","one",12,"2026-11-16T09:59:00.000Z"],["battery","one",12,"2026-11-16T09:59:00.000Z"],["battery","one",99,"2026-11-16T09:58:00.000Z"],["maintenance","fix"]],"demand":[0,1,0,0],"low":["one"],"supply":[["two"],[],[]],"actions":[["CHARGE","one","area_center"]]},
+    {"id":"stale","fleet":[],"demand":[0,0,0,0],"asOf":"2026-11-16T09:54:59.000Z","error":"STALE_READ_MODEL"},
+    {"id":"conflicting_candidates","fleet":[["low",1,0],["one",40,0],["two",39,0]],"demand":[0,2,0,0],"low":["low"],"supply":[["one","two"],[],[]],"actions":[["CHARGE","low","area_center"],["REDISTRIBUTE","one","area_center","area_south"]]}
+  ],
+  "invalidRequests": [
+    {"tool":"list_low_battery_vehicles","input":{"thresholdPercent":101},"error":"INVALID_ARGUMENT"},
+    {"tool":"get_vehicle_availability_by_area","input":{"areaId":"area_unknown"},"error":"UNKNOWN_AREA"},
+    {"tool":"get_demand_by_area","input":{"areaIds":["area_center"],"from":"2026-11-16T10:00:00.000Z","to":"2026-11-16T09:00:00.000Z","bucketMinutes":60},"error":"INVALID_ARGUMENT"}
+  ]
+}

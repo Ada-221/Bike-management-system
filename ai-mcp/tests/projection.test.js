@@ -214,9 +214,15 @@ test("rebuild replays to equivalent vehicle results and preserves approved/rejec
   const events = [event(), event("VehicleBatteryUpdated", { batteryPercent: 8 })];
   for (const [i, e] of events.entries()) await f.projection.process(record(e, String(i)));
   await f.confirm();
-  const approved = await f.service.createProposal(); await f.service.decideProposal(approved.proposalId, "APPROVED", "operator_test");
+  const { createAudit } = await import("../src/audit.js");
+  const audit = createAudit({ store: f.store, clock: () => new Date(NOW) });
+  const example = JSON.parse(await readFile(new URL("../../contracts/ai-mcp/v1/examples/ai-proposal.pending.json", import.meta.url), "utf8"));
+  example.snapshot.readModelAsOf = NOW;
+  await f.store.saveProposal({ ...example, proposalId: "proposal_approved" });
+  await audit.decide("proposal_approved", "APPROVED", { operatorId: "operator_test" });
   events.push(event("VehicleBatteryUpdated", { batteryPercent: 6 })); await f.projection.process(record(events[2], "2")); await f.confirm();
-  const rejected = await f.service.createProposal(); await f.service.decideProposal(rejected.proposalId, "REJECTED", "operator_test");
+  await f.store.saveProposal({ ...example, proposalId: "proposal_rejected" });
+  await audit.decide("proposal_rejected", "REJECTED", { operatorId: "operator_test" });
   const before = (await f.projection.snapshot()).vehicles, proposals = await f.store.listProposals();
   assert.deepEqual(proposals.map((p) => p.status).sort(), ["APPROVED", "REJECTED"]);
   assert.ok(proposals.every((p) => p.operationalStateChanged === false));

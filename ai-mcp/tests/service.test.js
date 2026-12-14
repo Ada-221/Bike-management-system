@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { manifest, toolSchemas, validate, validateProposal } from "../src/contract.js";
+import { manifest, toolSchemas, validate } from "../src/contract.js";
 import { createJsonStore, createService, statusForMcp, areaZone, validateAreaMap, ServiceError } from "../src/service.js";
 import { createHttpServer } from "../src/server.js";
 
@@ -80,22 +80,7 @@ test("HTTP server exposes health and the agreed MCP JSON-RPC tool interface", as
   assert.deepEqual(body.result.tools.map((tool) => tool.name), [...toolSchemas.keys()]);
 });
 
-test("mock proposals persist as schema-valid advisory records; decisions never mutate fleet state", async (t) => {
-  const { service, store, directory } = await fixture(t);
-  const before = JSON.stringify(await service.loadState());
-  const proposal = await service.createProposal();
-  const repeatedProposal = await service.createProposal();
-  assert.deepEqual(repeatedProposal, proposal);
-  assert.deepEqual(validateProposal(proposal), []);
-  assert.equal((await createJsonStore(directory).getProposal(proposal.proposalId)).status, "PENDING_APPROVAL");
-  const approved = await service.decideProposal(proposal.proposalId, "APPROVED", "operator_demo");
-  assert.equal(approved.status, "APPROVED");
-  assert.equal(approved.operationalStateChanged, false);
-  assert.equal(JSON.stringify(await service.loadState()), before);
-  assert.ok((await store.listProposals()).some((saved) => saved.proposalId === proposal.proposalId));
-});
-
-test("demand tool returns a contract-shaped unavailable result while ownership is unresolved", async (t) => {
+test("demand tool returns a contract-shaped unavailable result with demand disabled", async (t) => {
   const { service } = await fixture(t);
   const result = await service.callTool("get_demand_by_area", { schemaVersion: "1.0", areaIds: ["area_campus"], from: "2026-11-10T00:00:00Z", to: "2026-11-10T01:00:00Z", bucketMinutes: 60, pageSize: 10, maxReadModelAgeSeconds: 300 });
   assert.equal(result.error.code, "READ_MODEL_UNAVAILABLE");
@@ -147,15 +132,6 @@ test("availability returns null status-since and keeps minimum-battery filtering
   assert.equal((await service.callTool("get_vehicle_availability_by_area", { ...args, minimumBatteryPercent: 13 })).availableCount, 0);
 });
 
-test("proposal evidence hashes the actual low-battery tool output", async (t) => {
-  const { service } = await fixture(t);
-  const result = await service.callTool("list_low_battery_vehicles", { schemaVersion: "1.0", thresholdPercent: 29, pageSize: 100, maxReadModelAgeSeconds: 300 });
-  const { createHash } = await import("node:crypto");
-  const proposal = await service.createProposal();
-  assert.equal(proposal.snapshot.sources[0].resultSha256, createHash("sha256").update(JSON.stringify(result)).digest("hex"));
-  assert.equal(proposal.actions[0].vehicleId, result.vehicles.find(v => v.operationalStatus === "AVAILABLE").vehicleId);
-});
-
 test("cursors expire and reject changed snapshots in the same process", async (t) => {
   const { store } = await fixture(t);
   let current = structuredClone(vehicles);
@@ -179,16 +155,6 @@ test("availability pagination sorts backend IDs and retains the complete count",
   const last = await service.callTool("get_vehicle_availability_by_area", { ...args, cursor: first.pagination.nextCursor });
   assert.equal(last.availableCount, 3);
   assert.deepEqual(last.vehicles.map(v => v.vehicleId), ["veh_003"]);
-});
-
-test("planner follows tool pagination when available candidates occur after the first page", async (t) => {
-  const { store } = await fixture(t);
-  const fleet = Array.from({ length: 102 }, (_, i) => ({ ...vehicles[0], id: `veh_${String(i).padStart(3, "0")}`, status: i < 100 ? "MAINTENANCE_REQUIRED" : "AVAILABLE", batteryPercent: 10 }));
-  const service = createService({ snapshotProvider: provider(async () => fleet), areaMap: { area_campus: zone.id }, store, clock: () => new Date(now) });
-  const proposal = await service.createProposal();
-  assert.deepEqual(proposal.actions.map(v => v.vehicleId), ["veh_100", "veh_101"]);
-  assert.equal(proposal.snapshot.sources.length, 2);
-  assert.deepEqual(validateProposal(proposal), []);
 });
 
 test("published tool examples remain valid after nullable availability change", async () => {

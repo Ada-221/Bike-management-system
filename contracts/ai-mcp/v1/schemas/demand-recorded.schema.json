@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cebp.example/schemas/ai-mcp/v1/demand-recorded.schema.json",
+  "title": "DemandRecorded Kafka value",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "eventType", "eventId", "correlationId", "producer", "publishedAt", "payload"],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "eventType": { "const": "DemandRecorded" },
+    "eventId": { "type": "string", "pattern": "^evt_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$" },
+    "correlationId": { "type": "string", "pattern": "\\S" },
+    "producer": { "enum": ["fleet-management-service", "telemetry-ingestion-service"] },
+    "publishedAt": { "$ref": "#/$defs/timestamp" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observationId", "source", "pickupZoneId", "requestedAt", "outcome"],
+      "properties": {
+        "observationId": { "type": "string", "pattern": "^obs_[A-Za-z0-9][A-Za-z0-9_-]{2,63}$" },
+        "source": { "enum": ["REAL", "SYNTHETIC"] },
+        "pickupZoneId": { "type": "string", "pattern": "^(area_outside|zone_[A-Za-z0-9][A-Za-z0-9_-]{2,63})$" },
+        "requestedAt": { "$ref": "#/$defs/timestamp" },
+        "outcome": { "enum": ["COMPLETED", "UNSERVED"] }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "producer": { "const": "fleet-management-service" } } },
+      "then": { "properties": { "payload": { "properties": { "source": { "const": "REAL" } } } } },
+      "else": { "properties": { "payload": { "properties": { "source": { "const": "SYNTHETIC" } } } } }
+    }
+  ],
+  "$defs": {
+    "timestamp": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$" }
+  }
+}
