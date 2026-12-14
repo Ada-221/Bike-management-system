@@ -20,6 +20,7 @@ import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +40,10 @@ public class FleetTelemetry {
     private final MaintenanceService maintenance;
     private final ZoneAssigner zones;
     private final Clock clock;
+
+    /** How long a reading for a not-yet-registered vehicle is retried before it is dropped. */
+    @Value("${fleet.telemetry.unknown-vehicle-grace-seconds:60}")
+    private long unknownVehicleGraceSeconds = 60;
 
     public FleetTelemetry(JdbcTemplate jdbc, ObjectMapper json, VehicleRepository vehicles, FleetState fleet,
                           MaintenanceService maintenance, ZoneAssigner zones, Clock clock) {
@@ -72,26 +77,48 @@ public class FleetTelemetry {
         validatePayload(type, payload);
 
         String fingerprint = fingerprint(value);
+        // Cheap replay check first: an already-applied event never needs the vehicle row.
+        if (isDuplicate(id, fingerprint)) return;
+
+        fleet.limitLockWait();
+        Vehicle v = vehicles.findForUpdate(vehicleId).orElse(null);
+        if (v == null) {
+            // The reading can overtake the registration transaction. Do NOT mark it processed:
+            // fail so the listener retries it (and rolls this transaction back), until the grace
+            // window passes. After that it is dropped, so a never-registered vehicle cannot block the partition.
+            if (order.publishedAt().plusSeconds(unknownVehicleGraceSeconds).isAfter(clock.instant())) {
+                throw new UnknownVehicleException(vehicleId, id);
+            }
+            log.warn("Discarded telemetry {} for unregistered vehicle {} after {}s", id, vehicleId, unknownVehicleGraceSeconds);
+            return;
+        }
+
+        // The vehicle row lock is held, so concurrent deliveries of the same event are serialized here.
         if (jdbc.update("""
                 insert into processed_events (event_id, fingerprint) values (?, ?)
                 on conflict (event_id) do nothing
                 """, id, fingerprint) == 0) {
-            String previous = jdbc.queryForObject("select fingerprint from processed_events where event_id = ?", String.class, id);
-            if (previous != null && !previous.equals(fingerprint)) {
-                throw new IllegalArgumentException("Conflicting content for telemetry event " + id);
-            }
-            return;
-        }
-
-        Vehicle v = vehicles.findForUpdate(vehicleId).orElse(null);
-        if (v == null) {
-            log.warn("Discarded telemetry {} for unregistered vehicle {}", id, vehicleId);
+            isDuplicate(id, fingerprint);
             return;
         }
 
         try (MDC.MDCCloseable ignored = MDC.putCloseable(CorrelationIdFilter.MDC_KEY, correlationId)) {
             apply(v, type, order, payload);
         }
+    }
+
+    /**
+     * True if the event was already processed. The same id with different content is a poison record.
+     * Rows written before V3 have no fingerprint (stored as ''): they count as processed.
+     */
+    private boolean isDuplicate(String id, String fingerprint) {
+        String previous = jdbc.query("select coalesce(fingerprint, '') from processed_events where event_id = ?",
+                (rs, row) -> rs.getString(1), id).stream().findFirst().orElse(null);
+        if (previous == null) return false;
+        if (!previous.isEmpty() && !previous.equals(fingerprint)) {
+            throw new IllegalArgumentException("Conflicting content for telemetry event " + id);
+        }
+        return true;
     }
 
     private void apply(Vehicle v, String type, MeasurementOrder order, JsonNode payload) {

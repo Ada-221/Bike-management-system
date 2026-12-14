@@ -1,10 +1,15 @@
 package com.cebp.fleet.vehicle;
 
 import com.cebp.fleet.config.FleetProperties;
+import com.cebp.fleet.zone.Zone;
+import com.cebp.fleet.zone.ZoneCatalog;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,22 +25,46 @@ class FleetStatusController {
     private final JdbcTemplate jdbc;
     private final FleetProperties properties;
     private final Clock clock;
+    private final ZoneCatalog zoneCatalog;
 
-    FleetStatusController(JdbcTemplate jdbc, FleetProperties properties, Clock clock) {
+    @Autowired
+    FleetStatusController(JdbcTemplate jdbc, FleetProperties properties, Clock clock, ZoneCatalog zoneCatalog) {
         this.jdbc = jdbc;
         this.properties = properties;
         this.clock = clock;
+        this.zoneCatalog = zoneCatalog;
     }
+
+    /** Without a zone catalog every zone is shown with its id as the name. */
+    FleetStatusController(JdbcTemplate jdbc, FleetProperties properties, Clock clock) {
+        this(jdbc, properties, clock, null);
+    }
+
+    private record Counts(long available, long rented, long maintenance) {}
 
     @GetMapping("/fleet/status")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public FleetStatus status() {
-        List<ZoneStatus> zones = jdbc.query("""
-                select z.id, z.name, count(*) filter (where v.status = 'AVAILABLE'),
-                    count(*) filter (where v.status = 'RENTED'),
-                    count(*) filter (where v.status = 'MAINTENANCE_REQUIRED')
-                from zones z left join vehicles v on v.zone_id = z.id group by z.id, z.name order by z.id
-                """, (rs, row) -> new ZoneStatus(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5)));
+        // Counters come from fleet's own vehicles table. Zone NAMES come from the zone list owned by location-service
+        // (cached copy). A zone id missing from that list (or an unreachable location-service with no cached copy)
+        // is shown with its id as the name, so the response shape never changes.
+        Map<String, Counts> counts = new HashMap<>();
+        jdbc.query("""
+                select zone_id, count(*) filter (where status = 'AVAILABLE'),
+                    count(*) filter (where status = 'RENTED'),
+                    count(*) filter (where status = 'MAINTENANCE_REQUIRED')
+                from vehicles where zone_id is not null group by zone_id
+                """, rs -> {
+            counts.put(rs.getString(1), new Counts(rs.getLong(2), rs.getLong(3), rs.getLong(4)));
+        });
+        Map<String, String> names = new HashMap<>();
+        if (zoneCatalog != null) for (Zone zone : zoneCatalog.zones()) names.put(zone.getId(), zone.getName());
+        for (String zoneId : counts.keySet()) names.putIfAbsent(zoneId, zoneId);
+        List<ZoneStatus> zones = new ArrayList<>();
+        names.keySet().stream().sorted().forEach(zoneId -> {
+            Counts c = counts.getOrDefault(zoneId, new Counts(0, 0, 0));
+            zones.add(new ZoneStatus(zoneId, names.get(zoneId), c.available(), c.rented(), c.maintenance()));
+        });
         return jdbc.queryForObject("""
                 select count(*) as total, count(*) filter (where status = 'AVAILABLE') as available,
                     count(*) filter (where status = 'RENTED') as rented,

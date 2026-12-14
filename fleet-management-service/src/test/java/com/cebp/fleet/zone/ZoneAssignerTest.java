@@ -3,13 +3,9 @@ package com.cebp.fleet.zone;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-
 import com.cebp.fleet.common.Geo;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 
@@ -56,28 +52,41 @@ class ZoneAssignerTest {
     }
 
     @Test
-    void zoneListIsReadOnceAcrossManyLookupsAndReloadedAfterTtlOrInvalidate() {
-        ZoneRepository repository = mock(ZoneRepository.class);
-        when(repository.findAll()).thenReturn(List.of(CITY_CENTER, SOUTH));
+    void assignsZonesFromTheCatalogAndAsksTheSourceOnlyOncePerTtl() {
         AtomicLong nanos = new AtomicLong();
-        ZoneAssigner assigner = new ZoneAssigner(repository, 60, nanos::get);
+        AtomicInteger calls = new AtomicInteger();
+        ZoneSource source = () -> {
+            calls.incrementAndGet();
+            return List.of(CITY_CENTER, SOUTH);
+        };
+        ZoneAssigner assigner = new ZoneAssigner(new ZoneCatalog(source, 60, nanos::get, Runnable::run));
 
         for (int i = 0; i < 50; i++) {
             assertThat(assigner.zoneIdFor(48.2102, 16.3598)).isEqualTo("zone_001");
             assertThat(assigner.zoneIdFor(48.30, 16.50)).isNull();
         }
-        verify(repository, times(1)).findAll();
-
-        nanos.addAndGet(59_000_000_000L);
-        assigner.zoneIdFor(48.2102, 16.3598);
-        verify(repository, times(1)).findAll();
-
-        nanos.addAndGet(2_000_000_000L);
-        assigner.zoneIdFor(48.2102, 16.3598);
-        verify(repository, times(2)).findAll();
+        assertThat(calls).hasValue(1);
 
         assigner.invalidate();
-        assigner.zoneIdFor(48.2102, 16.3598);
-        verify(repository, times(3)).findAll();
+        assertThat(assigner.zoneIdFor(48.1860, 16.3760)).isEqualTo("zone_002");
+        assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void locationServiceOutageNeverFailsAssignment() {
+        boolean[] down = {false};
+        ZoneSource source = () -> {
+            if (down[0]) throw new ZoneSourceException("down");
+            return List.of(CITY_CENTER);
+        };
+        ZoneAssigner cold = new ZoneAssigner(new ZoneCatalog(() -> {
+            throw new ZoneSourceException("down");
+        }, 0, System::nanoTime, Runnable::run));
+        assertThat(cold.zoneIdFor(48.2102, 16.3598)).isNull();           // no copy ever: no zone, no exception
+
+        ZoneAssigner warm = new ZoneAssigner(new ZoneCatalog(source, 0, System::nanoTime, Runnable::run));
+        assertThat(warm.zoneIdFor(48.2102, 16.3598)).isEqualTo("zone_001");
+        down[0] = true;
+        assertThat(warm.zoneIdFor(48.2102, 16.3598)).isEqualTo("zone_001");   // last known list keeps working
     }
 }

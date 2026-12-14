@@ -26,6 +26,8 @@ services:
       FLEET_DB_PASSWORD: ${POSTGRES_PASSWORD:-fleet}
       FLEET_KAFKA_ENABLED: "true"
       FLEET_KAFKA_DEAD_LETTER_ENABLED: ${FLEET_KAFKA_DEAD_LETTER_ENABLED:-false}
+      # Zones and nearby candidates come from location-service; fleet degrades gracefully if it is down.
+      FLEET_LOCATION_SERVICE_BASE_URL: http://location-service:8084/api/v1
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       # "dev" also loads the demo zones. Remove this line for an empty zones table.
       SPRING_PROFILES_ACTIVE: dev
@@ -36,8 +38,53 @@ services:
         condition: service_healthy
       kafka-topics:
         condition: service_completed_successfully
+      # So the zone list is loaded before the first registrations (a cold start would leave zoneId empty).
+      location-service:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/api/v1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+
+  location-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: location
+      POSTGRES_USER: location
+      # Local development default only. Override with LOCATION_POSTGRES_PASSWORD in a .env file.
+      POSTGRES_PASSWORD: ${LOCATION_POSTGRES_PASSWORD:-location}
+    volumes:
+      - location-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U location -d location"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  location-service:
+    build:
+      context: ./location-service
+    environment:
+      LOCATION_DB_URL: jdbc:postgresql://location-postgres:5432/location
+      LOCATION_DB_USER: location
+      LOCATION_DB_PASSWORD: ${LOCATION_POSTGRES_PASSWORD:-location}
+      LOCATION_KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      # "dev" loads the demo zones (zone_001, zone_002). Remove this line for an empty zones table.
+      SPRING_PROFILES_ACTIVE: dev
+    ports:
+      - "8084:8084"
+    depends_on:
+      location-postgres:
+        condition: service_healthy
+      kafka-topics:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8084/api/v1/health"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -140,5 +187,6 @@ services:
 
 volumes:
   postgres-data:
+  location-postgres-data:
   kafka-data:
   ai-mcp-state:

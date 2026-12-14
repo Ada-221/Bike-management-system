@@ -26,6 +26,13 @@ info:
     owner Person 5) and shown here so the dashboard team has one contract to read.
     Those two sections are **marked draft** until Person 5 confirms them.
 
+    **Live locations and zones** (tag *Locations*, `/zones`) are owned by `location-service` (port 8084,
+    own database, Person 1). It keeps the latest position of every vehicle from the Kafka events
+    `VehicleRegistered`, `VehicleLocationUpdated` and `RentalEnded`, so its data is **eventually consistent**
+    with the fleet database. For existing clients two endpoints stay on the fleet URL: `GET /zones` (a cached
+    copy of location-service's list) and `GET /vehicles/nearby` (candidates from location-service, re-checked
+    against the fleet database, local fallback when location-service is down).
+
     ## Mock server for teammates
     `npx @stoplight/prism-cli mock api/fleet-api.yaml` serves fake responses built from the
     examples in this file.
@@ -35,6 +42,8 @@ servers:
 
 tags:
   - name: Health
+  - name: Locations
+    description: Owned by location-service (port 8084). Latest vehicle positions, nearby search and a live map stream.
   - name: Zones
   - name: Vehicles
   - name: Rentals
@@ -65,13 +74,155 @@ paths:
                     type: string
                     example: UP
 
+  # ------------------------------------------------- Locations (location-service)
+  /locations:
+    servers:
+      - url: http://localhost:8084/api/v1
+        description: location-service (local Docker Compose; also proxied at /api/v1/locations by the dashboard nginx)
+    get:
+      tags: [Locations]
+      operationId: listLocations
+      summary: Latest known position of every registered vehicle
+      description: |
+        Owned by location-service. Positions follow the Kafka events, ordered by
+        (`measuredAt`, `publishedAt`, `eventId`) exactly like the fleet database, so they are
+        eventually consistent with `Vehicle.latitude/longitude`. Sorted by `vehicleId`.
+      parameters:
+        - name: limit
+          in: query
+          description: Default 100, max 500.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: Locations
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Location'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /locations/nearby:
+    servers:
+      - url: http://localhost:8084/api/v1
+        description: location-service
+    get:
+      tags: [Locations]
+      operationId: listNearbyLocations
+      summary: Registered vehicles within a radius (internal candidate search)
+      description: |
+        Used by fleet-management-service for `GET /vehicles/nearby`. It knows positions only: no status
+        and no battery, so it can list vehicles that are rented or empty. Apps should call
+        `GET /vehicles/nearby` on the fleet URL instead.
+      parameters:
+        - name: lat
+          in: query
+          required: true
+          schema:
+            type: number
+            minimum: -90
+            maximum: 90
+        - name: lon
+          in: query
+          required: true
+          schema:
+            type: number
+            minimum: -180
+            maximum: 180
+        - name: radiusMeters
+          in: query
+          description: Default 1000, max 5000.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5000
+        - name: limit
+          in: query
+          description: Default 100, max 500.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: Closest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NearbyLocation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /locations/{vehicleId}:
+    servers:
+      - url: http://localhost:8084/api/v1
+        description: location-service
+    get:
+      tags: [Locations]
+      operationId: getLocation
+      summary: Latest known position of one vehicle
+      parameters:
+        - name: vehicleId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The location
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Location'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /locations/stream:
+    servers:
+      - url: http://localhost:8084/api/v1
+        description: location-service
+    get:
+      tags: [Locations]
+      operationId: streamLocations
+      summary: Live location updates for the map (Server-Sent Events)
+      description: |
+        Same rules as `/fleet/stream`: `text/event-stream`, heartbeat every 15 seconds, no replay on
+        reconnect, slow clients are disconnected (EventSource reconnects).
+
+        | Event name | `data` payload | When |
+        |---|---|---|
+        | `location.updated` | a `Location` object | A vehicle's position changed |
+        | `heartbeat` | `{}` | Every 15 seconds |
+        | `resync` | `{}` | Signals may have been lost; call `GET /locations` again |
+      responses:
+        '200':
+          description: Event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
   # ----------------------------------------------------------------- Zones
   /zones:
     get:
       tags: [Zones]
       operationId: listZones
       summary: List all zones
-      description: Zones are named circular areas. The mobile app can use them for area selection.
+      description: |
+        Zones are named circular areas. The mobile app can use them for area selection.
+
+        **Owned by location-service** (`GET http://localhost:8084/api/v1/zones` returns the same list).
+        Fleet serves this URL from a cached copy (refreshed every 60 s) so clients keep one base URL.
+        If location-service is down the last known list is returned; `503 SERVICE_BUSY` only if fleet
+        never loaded one.
+      x-owner: location-service
       responses:
         '200':
           description: All zones
@@ -155,6 +306,12 @@ paths:
       description: |
         Returns only **rentable** vehicles, closest first, each with its distance in meters.
         Battery must meet both the fleet rental threshold and the requested `minBattery`.
+
+        **Eventually consistent positions.** Candidates come from location-service (which follows Kafka),
+        then every candidate is re-read from the fleet database and kept only if it is rentable *now*, so a
+        just-rented or drained vehicle is never returned. Only the position and the distance may lag by a
+        moment. If location-service is unavailable, fleet answers from its own database. `POST /rentals`
+        always validates availability against the fleet database.
       parameters:
         - name: lat
           in: query
@@ -486,6 +643,8 @@ paths:
       description: |
         Allowed transitions: `OPEN` to `IN_PROGRESS`, `OPEN` to `RESOLVED`,
         `IN_PROGRESS` to `RESOLVED`. Anything else gives `409 INVALID_STATUS_TRANSITION`.
+        Idempotent: repeating the status the record already has (for example `RESOLVED` twice
+        after a lost response) returns `200` with the unchanged record and publishes no event.
         An active trip returns to `RENTED` after its fault is resolved. Outside a trip,
         availability requires enough battery and all maintenance records resolved.
         A low-battery record cannot be resolved below the minimum rentable battery.
@@ -498,7 +657,7 @@ paths:
               $ref: '#/components/schemas/MaintenanceUpdate'
       responses:
         '200':
-          description: Updated record
+          description: Updated record, or the unchanged record when the requested status was already set
           content:
             application/json:
               schema:
@@ -508,11 +667,15 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: Invalid status transition (`INVALID_STATUS_TRANSITION`)
+          description: >-
+            Invalid status transition (`INVALID_STATUS_TRANSITION`), or a concurrent change
+            (`CONCURRENT_MODIFICATION`, `CONFLICT`). Concurrent-change errors are safe to retry.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ServiceBusy'
 
   # ----------------------------------------------------------------- Fleet
   /fleet/status:
@@ -542,10 +705,16 @@ paths:
         | `vehicle.updated` | a `Vehicle` object | Any change to status, battery, location or zone |
         | `fleet.status` | a `FleetStatus` object | After changes, at most once per second |
         | `heartbeat` | empty JSON object `{}` | Every 15 seconds so proxies keep the connection open |
+        | `resync` | empty JSON object `{}` | **Additive extension.** The server's change listener (re)connected, so changes may have been missed. Call `GET /fleet/status` and `GET /vehicles` again. Clients that do not know this event can ignore it. |
 
         Every event has an increasing `id`. `EventSource` reconnects automatically. After a
         reconnect, call `GET /fleet/status` and `GET /vehicles` once to resynchronise, because
         events sent while disconnected are not replayed in v0.1.
+
+        A client that cannot keep up (its queue of 256 messages is full) is disconnected by the server;
+        `EventSource` reconnects on its own, so resynchronise as above. `vehicle.updated` carries the vehicle's
+        current state at push time, and repeated changes to one vehicle within about 100 ms are sent once.
+        At most 200 clients are served per instance; more get `503` with `Retry-After`.
 
         Proposal changes are **not** streamed in v0.1. The dashboard polls `GET /proposals`.
       responses:
@@ -564,6 +733,12 @@ paths:
                 event: heartbeat
                 data: {}
 
+        '503':
+          description: Too many stream clients on this instance. Retry after the number of seconds in the `Retry-After` header.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
   # ------------------------------------------------------------- Proposals
   /proposals:
     servers:
@@ -799,6 +974,23 @@ components:
             message: Vehicle veh_999 not found.
             timestamp: '2026-11-09T08:30:00Z'
             correlationId: 7f3c1d2e-9a41-4c55-8d0b-1f2e3a4b5c6d
+    ServiceBusy:
+      description: >-
+        Temporary failure such as a lock timeout or an unavailable database
+        (`SERVICE_BUSY`). Retry after the number of seconds in the `Retry-After` header.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: SERVICE_BUSY
+            message: The service is temporarily busy. Retry shortly.
+            timestamp: '2026-11-09T08:30:00Z'
+            correlationId: 7f3c1d2e-9a41-4c55-8d0b-1f2e3a4b5c6d
 
   # -------------------------------------------------------------- Schemas
   schemas:
@@ -844,6 +1036,9 @@ components:
             - DUPLICATE_VEHICLE_LABEL
             - INVALID_STATUS_TRANSITION
             - PROPOSAL_ALREADY_DECIDED
+            - CONFLICT
+            - CONCURRENT_MODIFICATION
+            - SERVICE_BUSY
             - INTERNAL_ERROR
         message:
           type: string
@@ -902,6 +1097,52 @@ components:
         centerLatitude: 48.21
         centerLongitude: 16.36
         radiusMeters: 1000
+
+    Location:
+      type: object
+      description: Latest known position of a vehicle (owned by location-service).
+      required: [vehicleId, latitude, longitude, measuredAt, source, updatedAt]
+      properties:
+        vehicleId:
+          type: string
+          example: veh_001
+        latitude:
+          type: number
+          format: double
+        longitude:
+          type: number
+          format: double
+        measuredAt:
+          type: string
+          format: date-time
+          description: When the position was measured (UTC).
+        source:
+          type: string
+          enum: [REGISTRATION, TELEMETRY, RETURN]
+          description: Registration baseline, a telemetry location reading, or the end of a rental.
+        updatedAt:
+          type: string
+          format: date-time
+          description: When location-service stored it (UTC).
+
+    NearbyLocation:
+      type: object
+      required: [vehicleId, latitude, longitude, distanceMeters, measuredAt]
+      properties:
+        vehicleId:
+          type: string
+        latitude:
+          type: number
+          format: double
+        longitude:
+          type: number
+          format: double
+        distanceMeters:
+          type: number
+          format: double
+        measuredAt:
+          type: string
+          format: date-time
 
     Vehicle:
       type: object

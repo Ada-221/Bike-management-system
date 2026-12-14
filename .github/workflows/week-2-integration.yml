@@ -22,6 +22,26 @@ jobs:
           path: |
             fleet-management-service/target/surefire-reports
             fleet-management-service/target/failsafe-reports
+  location:
+    runs-on: ubuntu-latest
+    env:
+      # Boot 3.3's docker-java default predates modern Docker's minimum API.
+      JAVA_TOOL_OPTIONS: -Dapi.version=1.44
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - run: mvn -B -f location-service/pom.xml verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: location-service-test-reports
+          path: |
+            location-service/target/surefire-reports
+            location-service/target/failsafe-reports
   web:
     runs-on: ubuntu-latest
     steps:

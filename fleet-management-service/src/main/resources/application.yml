@@ -54,3 +54,12 @@ fleet:
   list-default-limit: 100
   list-max-limit: 500
   sse-heartbeat-seconds: 15
+  lock-timeout-ms: 5000         # max wait for a row/advisory lock; then 503 SERVICE_BUSY (Retry-After)
+  # Live stream GET /fleet/stream (FleetStreamProperties). All values have defaults; override only to tune.
+  stream:
+    enabled: true
+    dispatch-interval-ms: 100     # signals inside one window are coalesced into one push per vehicle
+    status-interval-ms: 1000      # fleet.status at most once per second
+    client-queue-capacity: 256    # a client further behind than this is disconnected
+    max-clients: 200
+    writer-threads: 4

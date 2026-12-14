@@ -2,59 +2,36 @@ package com.cebp.fleet.zone;
 
 import com.cebp.fleet.common.Geo;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.LongSupplier;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
  * Works out which zone a point is in (decision D8): among the zones whose circle
  * contains the point, the one with the nearest center wins. No match means null.
  *
- * <p>Zones are read-only in this service, so the list is cached in memory and reloaded after a short TTL
- * ({@code fleet.zone-cache-ttl-seconds}, default 60; 0 disables caching).
+ * <p>Zones are owned by location-service. The list comes from {@link ZoneCatalog}, which caches it and keeps
+ * serving the last known copy when location-service is unavailable. If no copy was ever obtained the point gets
+ * no zone (null) and is zoned again by its next location fix: a location-service outage never blocks rentals or
+ * telemetry.
  */
 @Component
 public class ZoneAssigner {
 
-    private record Snapshot(List<Zone> zones, long loadedAtNanos) {}
-
-    private final ZoneRepository zones;
-    private final long ttlNanos;
-    private final LongSupplier nanoClock;
-    private final AtomicReference<Snapshot> cache = new AtomicReference<>();
+    private final ZoneCatalog catalog;
 
     @Autowired
-    public ZoneAssigner(ZoneRepository zones, @Value("${fleet.zone-cache-ttl-seconds:60}") long ttlSeconds) {
-        this(zones, ttlSeconds, System::nanoTime);
+    public ZoneAssigner(ZoneCatalog catalog) {
+        this.catalog = catalog;
     }
 
-    ZoneAssigner(ZoneRepository zones, long ttlSeconds, LongSupplier nanoClock) {
-        this.zones = zones;
-        this.ttlNanos = Math.max(0, ttlSeconds) * 1_000_000_000L;
-        this.nanoClock = nanoClock;
-    }
-
-    /** @return the zone id, or null when the point is outside every zone */
+    /** @return the zone id, or null when the point is outside every zone (or zones are not known) */
     public String zoneIdFor(double latitude, double longitude) {
-        return nearestContaining(currentZones(), latitude, longitude);
+        return nearestContaining(catalog.zones(), latitude, longitude);
     }
 
-    /** Drops the cached zone list; the next lookup reads the database again. */
+    /** Drops the cached zone list; the next lookup asks the zone source again. */
     public void invalidate() {
-        cache.set(null);
-    }
-
-    private List<Zone> currentZones() {
-        long now = nanoClock.getAsLong();
-        Snapshot snapshot = cache.get();
-        if (snapshot != null && ttlNanos > 0 && now - snapshot.loadedAtNanos() < ttlNanos) {
-            return snapshot.zones();
-        }
-        List<Zone> loaded = List.copyOf(zones.findAll());
-        cache.set(new Snapshot(loaded, now));
-        return loaded;
+        catalog.invalidate();
     }
 
     public static String nearestContaining(List<Zone> candidates, double latitude, double longitude) {
