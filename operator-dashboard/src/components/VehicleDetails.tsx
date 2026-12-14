@@ -18,12 +18,14 @@ const statusNames = {
 };
 
 export function VehicleDetails({
+  revision = 0,
   vehicleId,
   source,
   zones,
   demo,
   onClose,
 }: {
+  revision?: number;
   vehicleId: string;
   source: FleetSource;
   zones: ZoneStatus[];
@@ -39,8 +41,8 @@ export function VehicleDetails({
     () => (signal?: AbortSignal) => source.getMaintenance(vehicleId, signal),
     [source, vehicleId],
   );
-  const vehicle = useFleetResource(loadVehicle);
-  const maintenance = useFleetResource(loadMaintenance);
+  const vehicle = useFleetResource(loadVehicle, revision);
+  const maintenance = useFleetResource(loadMaintenance, revision);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);

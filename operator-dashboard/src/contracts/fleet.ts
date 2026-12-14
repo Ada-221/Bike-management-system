@@ -1,7 +1,8 @@
 /**
  * Read shapes from the implemented fleet controllers at bac920b.
- * IDs are opaque strings (currently veh_... and zone_...). The API has no
- * /zones endpoint: display names come from FleetStatus.zones.
+ * IDs are opaque strings (currently veh_... and zone_...).
+ * Week 3 zone display names come from FleetStatus.zones. Week 4 adds
+ * a /zones catalog for map geometry without changing these vehicle shapes.
  * Optional telemetry fields also accept null. Boundary validation lives in api/.
  */
 export type VehicleStatus = "AVAILABLE" | "RENTED" | "MAINTENANCE_REQUIRED";

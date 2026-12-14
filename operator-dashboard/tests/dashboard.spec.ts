@@ -2,9 +2,15 @@ import { expect, test } from "@playwright/test";
 import { apiStatus, apiVehicles, apiMaintenance } from "./fixtures";
 
 test.beforeEach(async ({ page }) => {
+  await page.route("https://tile.openstreetmap.org/**", (route) =>
+    route.abort(),
+  );
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (path === "/api/v1/locations") return route.fulfill({ json: [] });
+    if (path === "/api/v1/zones" || path === "/api/v1/proposals")
+      return route.fulfill({ json: [] });
     if (path === "/api/v1/vehicles")
       return route.fulfill({
         json: apiVehicles.filter(
@@ -89,7 +95,7 @@ test("navigation keeps the loaded list and keyboard support", async ({
   );
 });
 
-test("makes only the two documented read requests and cannot submit proposal decisions", async ({
+test("navigation reads services without submitting a decision or planner run", async ({
   page,
 }) => {
   const requests: { path: string; method: string }[] = [];
@@ -104,17 +110,22 @@ test("makes only the two documented read requests and cannot submit proposal dec
   await expect(page.getByRole("rowheader")).toHaveCount(4);
   await page.getByRole("button", { name: "Proposals", exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Approve", exact: true }),
-  ).toBeDisabled();
-  await expect(
-    page.getByRole("button", { name: "Reject", exact: true }),
-  ).toBeDisabled();
+    page.getByText("No proposals yet.", { exact: false }),
+  ).toBeVisible();
   expect(requests.length).toBeGreaterThanOrEqual(2);
   expect(
     requests.every(
       (r) =>
         r.method === "GET" &&
-        ["/api/v1/vehicles", "/api/v1/fleet/status"].includes(r.path),
+        [
+          "/api/v1/vehicles",
+          "/api/v1/fleet/status",
+          "/api/v1/fleet/stream",
+          "/api/v1/locations",
+          "/api/v1/locations/stream",
+          "/api/v1/zones",
+          "/api/v1/proposals",
+        ].includes(r.path),
     ),
   ).toBe(true);
 });

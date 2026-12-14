@@ -39,7 +39,7 @@ export function FleetSnapshot({
           <p>
             {filtered
               ? "Try a different status or battery limit, or clear the filters."
-              : "No vehicles were returned by the fleet service. Refresh after a vehicle is registered."}
+              : "No vehicles were returned by the fleet service. Registered vehicles appear when fleet updates arrive."}
           </p>
         </div>
       ) : (
@@ -122,7 +122,9 @@ export function FleetSnapshot({
           : `Showing ${vehicles.length}${total !== undefined ? ` of ${total} reported` : ""} vehicles.`}{" "}
         {vehicles.length >= VEHICLE_LIMIT
           ? `The API returns at most ${VEHICLE_LIMIT} vehicles per request; this list may be incomplete.`
-          : "Refresh to retrieve changes."}
+          : demo
+            ? "Fixed demo data."
+            : "Fleet events refresh this list automatically."}
       </p>
     </section>
   );
