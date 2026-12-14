@@ -21,6 +21,18 @@ enum class RentalStatus { ACTIVE, COMPLETED }
 /** A point on the map, in decimal degrees. */
 data class GeoPoint(val latitude: Double, val longitude: Double)
 
+/** Contract schema `Zone`: a named circular area the rider can pick instead of their GPS position. */
+@Serializable
+data class Zone(
+    val id: String,
+    val name: String,
+    val centerLatitude: Double,
+    val centerLongitude: Double,
+    val radiusMeters: Int,
+) {
+    val center: GeoPoint get() = GeoPoint(centerLatitude, centerLongitude)
+}
+
 /** Contract schemas `Vehicle` and `NearbyVehicle`. Fields the app does not use are ignored. */
 @Serializable
 data class Vehicle(

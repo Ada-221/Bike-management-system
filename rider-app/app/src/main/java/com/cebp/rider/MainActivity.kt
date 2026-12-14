@@ -11,10 +11,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val repository = (application as RiderApplication).repository
+        val app = application as RiderApplication
         setContent {
             MaterialTheme {
-                RiderApp(repository = repository)
+                RiderApp(repository = app.repository, locationSource = app.locationSource)
             }
         }
     }

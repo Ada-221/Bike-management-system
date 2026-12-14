@@ -3,6 +3,7 @@ package com.cebp.rider.data.remote
 import com.cebp.rider.model.Rental
 import com.cebp.rider.model.RentalStatus
 import com.cebp.rider.model.Vehicle
+import com.cebp.rider.model.Zone
 import kotlinx.serialization.Serializable
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -19,6 +20,9 @@ interface FleetApi {
         @Query("lon") longitude: Double,
         @Query("radiusMeters") radiusMeters: Int,
     ): List<Vehicle>
+
+    @GET("zones")
+    suspend fun listZones(): List<Zone>
 
     @GET("vehicles/{vehicleId}")
     suspend fun getVehicle(@Path("vehicleId") vehicleId: String): Vehicle

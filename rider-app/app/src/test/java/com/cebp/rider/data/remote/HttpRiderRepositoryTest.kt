@@ -32,10 +32,15 @@ class HttpRiderRepositoryTest {
     private val server = MockWebServer()
     private lateinit var repository: HttpRiderRepository
 
+    /** Pauses the repository asked for before retrying. Recorded instead of waited for. */
+    private val pauses = mutableListOf<Long>()
+
     @Before
     fun setUp() {
         server.start()
-        repository = HttpRiderRepository.create(server.url("/api/v1/").toString(), RIDER_ID)
+        repository = HttpRiderRepository.create(server.url("/api/v1/").toString(), RIDER_ID) {
+            pauses += it
+        }
     }
 
     @After
@@ -49,6 +54,16 @@ class HttpRiderRepositoryTest {
                 .setResponseCode(status)
                 .setHeader("Content-Type", "application/json")
                 .setBody(body),
+        )
+    }
+
+    private fun respondBusy(retryAfter: String? = "1") {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(503)
+                .setHeader("Content-Type", "application/json")
+                .apply { if (retryAfter != null) setHeader("Retry-After", retryAfter) }
+                .setBody(error("SERVICE_BUSY", "The service is temporarily busy. Retry shortly.")),
         )
     }
 
@@ -201,6 +216,101 @@ class HttpRiderRepositoryTest {
         assertTrue(failure { repository.getNearbyVehicles(GeoPoint(48.21, 16.36), 1000) } is RiderException.Unexpected)
     }
 
+    // ------------------------------------------------------------------ Week 4: zones, busy, conflicts
+
+    @Test
+    fun `zones are read from the fleet URL`() = runTest {
+        respond(200, "[$ZONE]")
+
+        val zone = repository.getZones().single()
+
+        assertEquals("/api/v1/zones", server.takeRequest().requestUrl!!.encodedPath)
+        assertEquals("zone_001", zone.id)
+        assertEquals("City Center", zone.name)
+        assertEquals(GeoPoint(48.21, 16.36), zone.center)
+        assertEquals(800, zone.radiusMeters)
+    }
+
+    @Test
+    fun `a busy start is retried once with the same idempotency key`() = runTest {
+        respondBusy(retryAfter = "1")
+        respond(201, ACTIVE_RENTAL)
+
+        val rental = repository.startRental("veh_001", "key-1")
+
+        assertEquals(RentalStatus.ACTIVE, rental.status)
+        assertEquals(2, server.requestCount)
+        assertEquals("key-1", server.takeRequest().getHeader("Idempotency-Key"))
+        assertEquals("key-1", server.takeRequest().getHeader("Idempotency-Key"))
+        assertEquals(listOf(1_000L), pauses)
+    }
+
+    @Test
+    fun `busy twice in a row becomes Busy with the server's Retry-After`() = runTest {
+        respondBusy(retryAfter = "2")
+        respondBusy(retryAfter = "2")
+
+        val error = failure { repository.getNearbyVehicles(GeoPoint(48.21, 16.36), 1000) }
+
+        assertTrue(error is RiderException.Busy)
+        assertEquals(2, (error as RiderException.Busy).retryAfterSeconds)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a long Retry-After is capped so the rider is not kept waiting`() = runTest {
+        respondBusy(retryAfter = "60")
+        respond(200, "[]")
+
+        repository.getNearbyVehicles(GeoPoint(48.21, 16.36), 1000)
+
+        assertEquals(listOf(HttpRiderRepository.MAX_BUSY_RETRY_PAUSE_MILLIS), pauses)
+    }
+
+    @Test
+    fun `a 503 without a body or Retry-After is still Busy`() = runTest {
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(503)) }
+
+        val error = failure { repository.getActiveRental() }
+
+        assertTrue(error is RiderException.Busy)
+        assertNull((error as RiderException.Busy).retryAfterSeconds)
+        assertEquals(listOf(1_000L), pauses)
+    }
+
+    @Test
+    fun `a concurrent modification is retried once`() = runTest {
+        respond(409, error("CONCURRENT_MODIFICATION", "The resource was changed by another request."))
+        respond(200, COMPLETED_RENTAL)
+
+        val rental = repository.endRental("rnt_001", GeoPoint(48.2108, 16.3655))
+
+        assertEquals(RentalStatus.COMPLETED, rental.status)
+        assertEquals(2, server.requestCount)
+        assertEquals(listOf(HttpRiderRepository.CONFLICT_RETRY_PAUSE_MILLIS), pauses)
+    }
+
+    @Test
+    fun `a generic conflict is not retried and keeps its code`() = runTest {
+        respond(409, error("CONFLICT", "The request conflicts with the current state."))
+
+        val error = failure { repository.startRental("veh_001", "key-1") }
+
+        assertEquals(ErrorCodes.CONFLICT, (error as RiderException.Rejected).code)
+        assertEquals(1, server.requestCount)
+        assertTrue(pauses.isEmpty())
+    }
+
+    @Test
+    fun `business refusals are never retried`() = runTest {
+        respond(409, error("VEHICLE_NOT_AVAILABLE", "Vehicle EB-001 is RENTED."))
+
+        failure { repository.startRental("veh_001", "key-1") }
+
+        assertEquals(1, server.requestCount)
+        assertTrue(pauses.isEmpty())
+    }
+
     @Test
     fun `a broken connection becomes Unreachable`() = runTest {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
@@ -232,6 +342,14 @@ class HttpRiderRepositoryTest {
             .replace("\"endLatitude\":null", "\"endLatitude\":48.2099")
             .replace("\"endLongitude\":null", "\"endLongitude\":16.3605")
             .replace("\"endBatteryPercent\":null", "\"endBatteryPercent\":64")
+
+        // Week 4 contract: zones come from location-service, served on the fleet URL.
+        const val ZONE = """{"id":"zone_001","name":"City Center","centerLatitude":48.21,
+            "centerLongitude":16.36,"radiusMeters":800}"""
+
+        /** A contract `Error` body with [code]. */
+        fun error(code: String, message: String) = """{"code":"$code","message":"$message",
+            "timestamp":"2026-12-06T10:00:00Z","correlationId":"7f3c1d2e-9a41-4c55-8d0b-1f2e3a4b5c6d"}"""
 
         const val NOT_FOUND_ERROR = """{"code":"NOT_FOUND",
             "message":"Vehicle b0000000-0000-0000-0000-0000000000ff not found.",

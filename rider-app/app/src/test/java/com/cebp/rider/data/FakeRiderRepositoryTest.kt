@@ -23,7 +23,7 @@ class FakeRiderRepositoryTest {
         riderId = "rider-test",
         clock = Clock.fixed(now, ZoneOffset.UTC),
     )
-    private val here = RiderLocation.current
+    private val here = RiderLocation.DEMO_POSITION
     private val parkedAt = GeoPoint(48.2099, 16.3605)
 
     private suspend fun nearbyIds(radiusMeters: Int = 1000) =
@@ -52,6 +52,23 @@ class FakeRiderRepositoryTest {
     fun `a smaller radius leaves out vehicles beyond it`() = runTest {
         // EB-002 is about 450 m away and ES-001 about 270 m.
         assertEquals(listOf("veh_001", "veh_003"), nearbyIds(300))
+    }
+
+    @Test
+    fun `the demo zones match location-service's dev seed`() = runTest {
+        val zones = repository.getZones()
+
+        assertEquals(listOf("zone_001", "zone_002"), zones.map { it.id })
+        assertEquals(listOf("City Center", "South Station"), zones.map { it.name })
+    }
+
+    @Test
+    fun `searching from South Station finds the vehicle waiting there and not the city ones`() = runTest {
+        val southStation = repository.getZones().single { it.id == "zone_002" }
+
+        val nearby = repository.getNearbyVehicles(southStation.center, 1000)
+
+        assertEquals(listOf("veh_007"), nearby.map { it.id })
     }
 
     @Test

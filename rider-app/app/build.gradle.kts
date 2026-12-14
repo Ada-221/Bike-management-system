@@ -17,6 +17,12 @@ val backendUrl: String = (findProperty("rider.backendUrl") as String?)
     ?: localProperties.getProperty("rider.backendUrl")
     ?: ""
 
+// Map style for the vehicle map. OpenFreeMap is free and needs no API key, so nothing secret is
+// stored in the repository. Override with `rider.mapStyleUrl` to use another MapLibre style.
+val mapStyleUrl: String = (findProperty("rider.mapStyleUrl") as String?)
+    ?: localProperties.getProperty("rider.mapStyleUrl")
+    ?: "https://tiles.openfreemap.org/styles/liberty"
+
 android {
     namespace = "com.cebp.rider"
     compileSdk = 35
@@ -26,9 +32,10 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.2.0"
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "BACKEND_URL", "\"${backendUrl.trim()}\"")
+        buildConfigField("String", "MAP_STYLE_URL", "\"${mapStyleUrl.trim()}\"")
     }
 
     compileOptions {
@@ -60,6 +67,7 @@ dependencies {
     implementation(libs.retrofit)
     implementation(libs.retrofit.converter.kotlinx.serialization)
     implementation(libs.okhttp)
+    implementation(libs.maplibre.android.sdk)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

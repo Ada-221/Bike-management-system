@@ -13,14 +13,21 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.cebp.rider.data.DeviceLocationSource
+import com.cebp.rider.data.ErrorCodes
 import com.cebp.rider.data.FakeRiderRepository
+import com.cebp.rider.data.RiderLocation
 import com.cebp.rider.data.RiderException
 import com.cebp.rider.data.RiderRepository
 import com.cebp.rider.model.GeoPoint
+import com.cebp.rider.model.Rental
 import com.cebp.rider.model.Vehicle
 import com.cebp.rider.navigation.RiderApp
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,10 +38,14 @@ class RiderFlowTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun launch(repository: RiderRepository = FakeRiderRepository()) {
+    /** The phone's GPS says the rider is in the City Center demo zone, where the demo vehicles are. */
+    private fun launch(
+        repository: RiderRepository = FakeRiderRepository(),
+        location: DeviceLocationSource = DeviceLocationSource.fixed(RiderLocation.DEMO_POSITION),
+    ) {
         compose.setContent {
             MaterialTheme {
-                RiderApp(repository = repository)
+                RiderApp(repository = repository, locationSource = location)
             }
         }
         compose.waitForIdle()
@@ -279,6 +290,118 @@ class RiderFlowTest {
         assertShown("This vehicle was just taken or needs maintenance. Pick another one.")
         assertShown("Status: Needs maintenance")
         compose.onNodeWithText("Start rental").assertIsNotEnabled()
+    }
+
+    @Test
+    fun aVehicleTakenByAnotherRiderMeanwhileIsRefusedAndLeavesTheList() {
+        val repository = FakeRiderRepository()
+        launch(repository)
+        click("EB-002")
+        assertShown("Status: Available")
+
+        runBlocking { repository.rentAsAnotherRider("veh_002") }
+        click("Start rental")
+
+        assertShown("This vehicle was just taken or needs maintenance. Pick another one.")
+        assertShown("Status: Rented")
+        assertShown("Someone else is riding this vehicle right now.")
+        compose.onNodeWithText("Start rental").assertIsNotEnabled()
+
+        pressBack()
+        assertShown("EB-001")
+        assertGone("EB-002")
+    }
+
+    @Test
+    fun aDoubleTapStartsOnlyOneRental() {
+        val repository = FakeRiderRepository()
+        val reply = CompletableDeferred<Unit>()
+        var starts = 0
+        launch(object : RiderRepository by repository {
+            override suspend fun startRental(vehicleId: String, idempotencyKey: String): Rental {
+                starts++
+                reply.await()
+                return repository.startRental(vehicleId, idempotencyKey)
+            }
+        })
+        click("EB-001")
+
+        click("Start rental")
+        // While the first request runs, the button says so and cannot be tapped again.
+        compose.onNodeWithText("Starting your ride…").assertIsNotEnabled()
+        reply.complete(Unit)
+
+        assertShown("Active ride")
+        assertEquals(1, starts)
+    }
+
+    @Test
+    fun aBusyServerIsExplainedAndTheNextTapRepeatsTheSameRequest() {
+        val repository = FakeRiderRepository()
+        val keys = mutableListOf<String>()
+        launch(object : RiderRepository by repository {
+            override suspend fun startRental(vehicleId: String, idempotencyKey: String): Rental {
+                keys += idempotencyKey
+                if (keys.size == 1) throw RiderException.Busy(retryAfterSeconds = 1)
+                return repository.startRental(vehicleId, idempotencyKey)
+            }
+        })
+        click("EB-001")
+
+        click("Start rental")
+        assertShown("The server is busy right now. Wait a moment and try again.")
+        click("Start rental")
+
+        assertShown("Active ride")
+        // Same key: if the first request did go through, the backend returns that rental.
+        assertEquals(keys[0], keys[1])
+    }
+
+    @Test
+    fun aSimultaneousChangeIsExplainedAndCanBeTriedAgain() {
+        val repository = FakeRiderRepository()
+        val keys = mutableListOf<String>()
+        launch(object : RiderRepository by repository {
+            override suspend fun startRental(vehicleId: String, idempotencyKey: String): Rental {
+                keys += idempotencyKey
+                if (keys.size == 1) {
+                    throw RiderException.Rejected(ErrorCodes.CONCURRENT_MODIFICATION, "Changed by another request.")
+                }
+                return repository.startRental(vehicleId, idempotencyKey)
+            }
+        })
+        click("EB-001")
+
+        click("Start rental")
+        assertShown("Someone else was using this vehicle at the same moment. Check it and try again.")
+        assertShown("Status: Available")
+        click("Start rental")
+
+        assertShown("Active ride")
+        // The refused request created nothing, so the new attempt is a new request.
+        assertNotEquals(keys[0], keys[1])
+    }
+
+    @Test
+    fun theVehicleIsReturnedWhereThePhoneIs() {
+        val repository = FakeRiderRepository()
+        val phone = GeoPoint(48.2111, 16.3622)
+        var returnedAt: GeoPoint? = null
+        launch(
+            repository = object : RiderRepository by repository {
+                override suspend fun endRental(rentalId: String, position: GeoPoint): Rental {
+                    returnedAt = position
+                    return repository.endRental(rentalId, position)
+                }
+            },
+            location = DeviceLocationSource.fixed(phone),
+        )
+        click("EB-001")
+        click("Start rental")
+        click("Return vehicle")
+
+        assertShown("Ride summary")
+        assertEquals(phone, returnedAt)
     }
 
     @Test

@@ -7,7 +7,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.cebp.rider.data.DeviceLocationSource
 import com.cebp.rider.data.RiderRepository
+import com.cebp.rider.ui.location.rememberRiderPositionState
 import com.cebp.rider.ui.screens.ActiveRentalRoute
 import com.cebp.rider.ui.screens.RentalSummaryRoute
 import com.cebp.rider.ui.screens.VehicleDetailsRoute
@@ -28,20 +30,23 @@ private object Routes {
 }
 
 /**
- * Rider flow: list -> details -> active ride -> summary -> list.
+ * Rider flow: list (or map) -> details -> active ride -> summary -> list.
  *
  * The vehicle list stays at the bottom of the back stack, and each rental step replaces the
  * previous one, so Back never returns to a step that no longer applies, such as "Start rental"
  * during a ride. A ride left with Back is reopened from the banner on the vehicle list.
  */
 @Composable
-fun RiderApp(repository: RiderRepository) {
+fun RiderApp(repository: RiderRepository, locationSource: DeviceLocationSource) {
     val navController = rememberNavController()
+    // One position for the whole app: the list, the map and the return step use the same one.
+    val position = rememberRiderPositionState(locationSource)
 
     NavHost(navController = navController, startDestination = Routes.VEHICLE_LIST) {
         composable(Routes.VEHICLE_LIST) {
             VehicleListRoute(
                 repository = repository,
+                position = position,
                 onVehicleClick = { navController.navigate(Routes.vehicleDetails(it)) },
                 onResumeRental = { navController.navigate(Routes.activeRental(it)) },
             )
@@ -67,6 +72,7 @@ fun RiderApp(repository: RiderRepository) {
             ActiveRentalRoute(
                 rentalId = entry.arguments?.getString(Routes.RENTAL_ID).orEmpty(),
                 repository = repository,
+                position = position,
                 onBack = navController::popBackStack,
                 onRentalEnded = { navController.replaceAboveList(Routes.rentalSummary(it)) },
             )

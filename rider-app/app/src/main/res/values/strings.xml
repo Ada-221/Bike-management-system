@@ -8,6 +8,7 @@
 
     <string name="vehicle_list_title">Available vehicles</string>
     <string name="vehicle_list_empty">No matching vehicles within %1$s. Try a larger radius or another vehicle type.</string>
+    <string name="vehicle_list_search_wider">Search within %1$s</string>
     <string name="vehicle_list_row">%1$s · %2$s away</string>
     <string name="filter_all">All</string>
     <string name="filter_e_bikes">E-bikes</string>
@@ -17,6 +18,31 @@
     <string name="distance_km_whole">%1$d km</string>
     <string name="distance_km">%1$.1f km</string>
 
+    <!-- Where the rider searches from: their phone's GPS or a chosen area (zone). -->
+    <string name="location_near">Near:</string>
+    <string name="location_mine">My location</string>
+    <string name="location_searching">Finding your location…</string>
+    <string name="location_permission_needed">Allow location access to see vehicles around you, or choose an area above.</string>
+    <string name="location_permission_denied">Location access is off for this app. Choose an area above, or allow location in the phone\'s settings.</string>
+    <string name="location_allow">Allow location</string>
+    <string name="location_open_settings">Open settings</string>
+    <string name="location_off">Location is turned off on this phone. Turn it on, or choose an area above.</string>
+    <string name="location_turn_on">Turn on location</string>
+    <string name="areas_failed">Couldn\'t load the areas.</string>
+
+    <string name="view_list">List</string>
+    <string name="view_map">Map</string>
+    <plurals name="map_description">
+        <item quantity="one">Map with %1$d vehicle</item>
+        <item quantity="other">Map with %1$d vehicles</item>
+    </plurals>
+    <string name="map_zoom_in">Zoom in</string>
+    <string name="map_zoom_out">Zoom out</string>
+    <string name="map_recenter">Show where I am</string>
+    <string name="map_failed">The map couldn\'t load. Check your connection, or use the list.</string>
+    <string name="map_view_details">View details</string>
+    <string name="map_close_card">Close</string>
+
     <string name="vehicle_details_title">Vehicle details</string>
     <string name="vehicle_not_found">This vehicle could not be found.</string>
     <string name="vehicle_battery">Battery: %1$d%%</string>
@@ -25,7 +51,7 @@
     <string name="battery_measured_ago">Battery measured %1$s ago</string>
     <string name="battery_measured_stale">Battery measured %1$s ago, so it may be out of date</string>
     <string name="reason_rented">Someone else is riding this vehicle right now.</string>
-    <string name="reason_low_battery">The battery is below 20%, so this vehicle can\'t be rented until it\'s charged.</string>
+    <string name="reason_low_battery" formatted="false">The battery is below 20%, so this vehicle can\'t be rented until it\'s charged.</string>
     <string name="reason_maintenance">This vehicle needs maintenance and can\'t be rented right now.</string>
     <string name="reason_unavailable">This vehicle can\'t be rented right now.</string>
     <string name="go_to_my_ride">Go to my ride</string>
@@ -39,6 +65,8 @@
     <string name="rental_in_progress">Ride in progress on %1$s</string>
     <string name="rental_resume">Resume ride</string>
     <string name="rental_start">Start rental</string>
+    <string name="rental_starting">Starting your ride…</string>
+    <string name="rental_returning">Returning…</string>
     <string name="rental_active_title">Active ride</string>
     <string name="rental_vehicle">Vehicle: %1$s</string>
     <string name="rental_started_at">Started at %1$s</string>
@@ -82,5 +110,7 @@
     <string name="error_battery_too_low">This vehicle\'s battery is too low to rent. Pick another one.</string>
     <string name="error_rider_has_active_rental">You already have a ride in progress. Return that vehicle first.</string>
     <string name="error_invalid_request">The server couldn\'t accept this request. Please try again, or update the app.</string>
+    <string name="error_busy">The server is busy right now. Wait a moment and try again.</string>
+    <string name="error_conflict">Someone else was using this vehicle at the same moment. Check it and try again.</string>
     <string name="error_rejected">The request was refused. Please try again.</string>
 </resources>

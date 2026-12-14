@@ -57,6 +57,8 @@ class Load<T>(
     val refreshError: RiderException?,
     /** Loads again: a retry after a failure, or a refresh that keeps the current data on screen. */
     val reload: () -> Unit,
+    /** Loads again without the pull-to-refresh circle, as the automatic refresh does. */
+    val refreshQuietly: () -> Unit = {},
 )
 
 /**
@@ -121,12 +123,18 @@ fun <T> rememberLoad(
         }
     }
 
-    return Load(state, refreshing, refreshError) {
-        riderAsked = true
-        // Report the refresh at once, while the rider's pull gesture is still being handled.
-        if (state is LoadState.Ready) refreshing = true
-        requests++
-    }
+    return Load(
+        state = state,
+        isRefreshing = refreshing,
+        refreshError = refreshError,
+        reload = {
+            riderAsked = true
+            // Report the refresh at once, while the rider's pull gesture is still being handled.
+            if (state is LoadState.Ready) refreshing = true
+            requests++
+        },
+        refreshQuietly = { requests++ },
+    )
 }
 
 /**
