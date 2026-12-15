@@ -122,11 +122,10 @@ only its own containers and volumes, including on failure.
 `npm.cmd run test:live` retains the earlier isolated Week 3 regression test. It
 uses the integrated backend and explicitly checks changes via manual Refresh.
 
-For Week 5 use `npm.cmd run test:week5-live`. This reuses the pinned isolated
-stack and additionally disconnects the browser, registers a vehicle through the
-real API while the browser is offline, and verifies that map/list/indicators
-recover automatically on reconnection. Evidence is under
-`test-results/frontend-week5-*/`. External map tiles are deliberately blocked in
+For Week 5 use `npm.cmd run test:week5-live`. This builds the current checkout in a fresh
+Compose project, checks real demand, map updates, browser reconnection and
+operator decisions during Kafka recovery. Evidence is under the repository's
+`build/week5-real-*/`. External map tiles are deliberately blocked in
 automated tests; tile availability itself is not certified.
 
 ## Boundaries

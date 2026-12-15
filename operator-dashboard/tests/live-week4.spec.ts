@@ -1,11 +1,19 @@
 import { expect, test } from "@playwright/test";
+import {
+  prepareDemand,
+  route,
+  compose,
+  audit,
+  inspectPlan,
+} from "./real-demand";
 import { spawnSync } from "node:child_process";
 
 test("real fleet and location SSE plus planner review work together through Docker proxies", async ({
   page,
   request,
 }) => {
-  test.setTimeout(240000);
+  const real = Boolean(process.env.WEEK5_OUTPUT);
+  test.setTimeout(real ? 600000 : 240000);
   await page.route("https://tile.openstreetmap.org/**", (r) => r.abort());
   await page.goto("/");
   await expect(
@@ -36,7 +44,7 @@ test("real fleet and location SSE plus planner review work together through Dock
     process.env.FLEET_SMOKE_COMPOSE_ARGS ?? "[]",
   );
   expect(args[args.indexOf("--project-name") + 1]).toMatch(
-    /^frontend-week[45]-/,
+    real ? /^week5-real-/ : /^frontend-week[45]-/,
   );
   const docker = process.platform === "win32" ? "docker.exe" : "docker";
   const simulation = spawnSync(
@@ -58,7 +66,12 @@ test("real fleet and location SSE plus planner review work together through Dock
       "SPRING_MAIN_WEB_APPLICATION_TYPE=none",
       "telemetry",
     ],
-    { encoding: "utf8", timeout: 90000, windowsHide: true },
+    {
+      cwd: process.env.WEEK5_ROOT,
+      encoding: "utf8",
+      timeout: 90000,
+      windowsHide: true,
+    },
   );
   expect(simulation.status, simulation.stderr).toBe(0);
   await expect(
@@ -82,6 +95,8 @@ test("real fleet and location SSE plus planner review work together through Dock
     fullPage: true,
   });
 
+  if (real) await prepareDemand(request, vehicles);
+
   // Readiness must include demand and backend events before the operator runs planning.
   const ready = spawnSync(
     docker,
@@ -94,7 +109,12 @@ test("real fleet and location SSE plus planner review work together through Dock
       "-e",
       `const end=Date.now()+60000; (async()=>{while(Date.now()<end){const r=await fetch('http://127.0.0.1:8083/ready'); if(r.ok){process.exit(0)} await new Promise(r=>setTimeout(r,500))} process.exit(1)})()`,
     ],
-    { encoding: "utf8", timeout: 65000, windowsHide: true },
+    {
+      cwd: process.env.WEEK5_ROOT,
+      encoding: "utf8",
+      timeout: 65000,
+      windowsHide: true,
+    },
   );
   expect(ready.status, ready.stderr).toBe(0);
   await page.getByRole("button", { name: "Proposals", exact: true }).click();
@@ -110,6 +130,7 @@ test("real fleet and location SSE plus planner review work together through Dock
     detail.getByRole("heading", { name: /Charge vehicle/ }),
   ).toBeVisible();
   await expect(detail).toContainText(vehicles[1].id);
+  const approvedId = real ? await inspectPlan(detail, request) : "";
   const beforeApproval = await (
     await request.get("/api/v1/vehicles?limit=500")
   ).json();
@@ -118,7 +139,11 @@ test("real fleet and location SSE plus planner review work together through Dock
     .fill("operator_frontend_lab");
   await page
     .getByLabel("Decision comment (optional)")
-    .fill("Reviewed synthetic evidence in Week 4 integration test.");
+    .fill(
+      real
+        ? "Reviewed real demand."
+        : "Reviewed synthetic evidence in Week 4 integration test.",
+    );
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await page
     .getByRole("button", { name: "Confirm decision", exact: true })
@@ -185,6 +210,11 @@ test("real fleet and location SSE plus planner review work together through Dock
     .getByRole("article", { name: "Selected proposal" })
     .getByRole("heading", { level: 3 })
     .innerText();
+  const rejectedId = real ? await inspectPlan(detail, request) : "";
+  const beforeReject = await (
+    await request.get("/api/v1/vehicles?limit=500")
+  ).json();
+  if (real) compose("stop", "kafka");
   await page.getByRole("button", { name: "Reject", exact: true }).click();
   await expect(
     page.getByRole("group", { name: "Confirm decision" }),
@@ -192,12 +222,29 @@ test("real fleet and location SSE plus planner review work together through Dock
   await page
     .getByRole("button", { name: "Confirm decision", exact: true })
     .click();
-  await expect(
-    page.getByText(/REJECTED by operator_frontend_lab/),
-  ).toBeVisible();
+  await expect(page.getByText(/REJECTED by operator_frontend_lab/)).toBeVisible(
+    { timeout: 30000 },
+  );
+  if (real) {
+    await expect(detail).toContainText("Pending confirmation", {
+      timeout: 30000,
+    });
+    await page.screenshot({
+      path: test.info().outputPath("pending.png"),
+      fullPage: true,
+    });
+    compose("up", "-d", "--wait", "kafka");
+  }
   await expect(page.getByText(/Audit delivery: Confirmed/)).toBeVisible({
-    timeout: 30000,
+    timeout: 90000,
   });
+  expect(
+    await (await request.get("/api/v1/vehicles?limit=500")).json(),
+  ).toEqual(beforeReject);
+  if (real) {
+    audit(approvedId, rejectedId);
+    await route(request, vehicles[2].id);
+  }
   await page.screenshot({
     path: test.info().outputPath("rejected-proposal.png"),
     fullPage: true,

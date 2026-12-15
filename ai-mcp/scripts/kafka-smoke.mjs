@@ -78,7 +78,70 @@ async function assertParkedLocation(id) {
   assert.deepEqual([parked.latitude, parked.longitude], [48.24, 16.40]);
 }
 
-if (mode === "seed") {
+if (mode === "real-demand" || mode === "real-replay") {
+  const rows = mode === "real-demand" ? JSON.parse(process.argv[3]) : JSON.parse(await readFile(file)).rows;
+  if (mode === "real-demand") {
+    const schema = JSON.parse(await readFile("/contracts/ai-mcp/v1/schemas/demand-recorded.schema.json"));
+    const kafka = new Kafka({ brokers: process.env.MCP_KAFKA_BROKERS.split(","), logLevel: logLevel.WARN });
+    const consumer = kafka.consumer({ groupId: "week5-demand-reader" });
+    const producer = kafka.producer();
+    const topic = "fleet.demand";
+    const records = [];
+    await consumer.connect();
+    await producer.connect();
+    try {
+      await consumer.subscribe({ topic, fromBeginning: true });
+      await consumer.run({ eachMessage: async ({ message }) => { records.push(message); } });
+      await waitFor(() => records.length >= rows.length);
+      const { key, value } = records[0];
+      await producer.send({ topic, messages: [{ key, value }] });
+      await waitFor(() => records.length > rows.length);
+      const received = records.map(record => {
+        const event = JSON.parse(record.value);
+        assert.deepEqual(validate(event, schema), []);
+        const p = event.payload;
+        assert.equal(record.key.toString(), p.pickupZoneId);
+        assert.equal(p.source, "REAL");
+        return [p.observationId, p.pickupZoneId, p.outcome, Date.parse(p.requestedAt)];
+      });
+      assert.deepEqual(received.pop(), received[0]);
+      assert.deepEqual(received.sort(), rows.sort());
+      console.log(JSON.stringify(records.map(r => JSON.parse(r.value))));
+      await save({ rows });
+    } finally {
+      await consumer.disconnect();
+      await producer.disconnect();
+    }
+  }
+  const projection = async () => JSON.parse(await readFile("/data/state.json")).projection;
+  // Wait for the duplicate itself to be checkpointed, even though its content is unchanged.
+  await waitFor(async () => {
+    const current = await projection();
+    return Number(current.checkpoints["fleet.demand:0"]) === rows.length + 1
+      && current.confirmed?.demand?.length >= rows.length;
+  });
+  const observed = (await projection()).confirmed.demand;
+  assert.equal(observed.length, rows.length);
+  for (const [id, zone, outcome, ms] of rows) {
+    const item = observed.find(o => o.observationId === id);
+    assert.ok(item, id);
+    assert.deepEqual([item.source, item.pickupZoneId, item.outcome, Date.parse(item.requestedAt)], ["REAL", zone, outcome, ms]);
+  }
+  const times = rows.map(r => r[3]);
+  const { areas } = await demand({ from: new Date(Math.min(...times)).toISOString(), to: new Date(Math.max(...times) + 1).toISOString() });
+  for (const area of areas) {
+    const zone = JSON.parse(process.env.MCP_AREA_ZONE_MAP_JSON)[area.areaId];
+    const expected = rows.filter(r => r[1] === zone);
+    assert.equal(area.totalRequestedTrips, expected.length);
+    for (const bucket of area.buckets) {
+      const inBucket = expected.filter(r => r[3] >= Date.parse(bucket.start) && r[3] < Date.parse(bucket.end));
+      for (const outcome of ["COMPLETED", "UNSERVED"]) {
+        assert.equal(bucket[outcome.toLowerCase() + "Trips"], inBucket.filter(r => r[2] === outcome).length);
+      }
+    }
+  }
+  console.log(JSON.stringify({ observed, totals: areas.map(a => [a.areaId, a.totalRequestedTrips]) }));
+} else if (mode === "seed") {
   const working = await register("SMOKE-RENT", 92);
   assert.equal(working.id, "veh_001");
   const charging = await register("SMOKE-CHARGE", 12);
@@ -202,8 +265,12 @@ if (mode === "seed") {
       assert.equal((await request(mcp, "/api/v1/proposals/" + evidence.pendingId)).status, "REJECTED");
     }
   } else if (mode === "audit") {
-    const proposals = await Promise.all([evidence.proposalId, evidence.pendingId]
+    const ids = process.argv.length > 3 ? process.argv.slice(3) : [evidence.proposalId, evidence.pendingId];
+    assert.equal(new Set(ids).size, 2);
+    const proposals = await Promise.all(ids
       .map((id) => request(mcp, "/api/v1/proposals/" + id, { auditStatus: "CONFIRMED" })));
+    assert.deepEqual(proposals.map(p => p.status), ["APPROVED", "REJECTED"]);
+    assert.ok(proposals.every(p => p.operationalStateChanged === false));
     const schema = JSON.parse(await readFile(new URL("../../contracts/ai-mcp/v1/schemas/proposal-lifecycle.schema.json", import.meta.url)));
     const kafka = new Kafka({ brokers: process.env.MCP_KAFKA_BROKERS.split(","), logLevel: logLevel.WARN });
     const consumer = kafka.consumer({ groupId: "week5-smoke-audit-reader" });
