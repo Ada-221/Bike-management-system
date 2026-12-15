@@ -56,3 +56,18 @@ charging versus redistribution candidates.
 
 The test report separates deterministic mock results from optional LLM results.
 CI and core acceptance depend only on deterministic mock mode.
+
+## Week 5 measurements
+
+The combined checkout used deterministic-mock-v2 and fixture SHA-256
+`3c4096b61163120210a4decb1d04e72135e3300b796a59b0fffacb46c3dbf3ba`.
+Run `node ai-mcp/evaluation/run.mjs build/week5-evaluation.json` from the root.
+All 11 synthetic scenarios reproduced across 10 repetitions each. Schema checks
+passed 1,070/1,070, expected rejections 13/13, tool accuracy 110/110, grounding
+56/56, approval safety 50/50 and expected effects 11/11.
+
+Counting each scenario once, the planner covered 5/5 eligible low batteries,
+made 5/5 feasible moves, supported 10/10 actions with evidence and made zero
+unnecessary moves. Total projected deficit fell from 19 to 14 trips, a reduction
+of 5/19 (26.3%). This estimate uses the fixture horizon. The JSON retains each
+scenario's denominators and hashes. No external model contributed to these results.

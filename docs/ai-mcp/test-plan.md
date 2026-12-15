@@ -4,11 +4,9 @@
 
 This plan covers the three read-only MCP tools, read-model boundary behavior, AI
 proposal validation, planner failure handling, approval safety, and audit evidence.
-It is a design for later implementation; Week 1 has no runtime MCP or planner.
-
-Tests use synthetic data and a fixed UTC clock. Contract tests run against the
-schemas in `contracts/ai-mcp/v1/schemas`. Integration tests run the future MCP
-server against its own seeded read-model store, never the fleet service database.
+Component tests use synthetic data and a fixed UTC clock. Contract tests run against the
+schemas in `contracts/ai-mcp/v1/schemas`. The combined tests use isolated databases
+for controlled fixtures and comparisons. MCP reads only its Kafka projection.
 
 ## Contract and protocol tests
 
@@ -100,3 +98,25 @@ mappings, null availableSince, status/battery filters, backend errors, cursor
 continuation/rejection, the 500-record cap, actual tool-result evidence hashes,
 and proposal persistence and approval without fleet changes. Docker and backend
 smoke-test results are recorded in `week-2-verification.md`.
+
+## Week 5 combined acceptance
+
+Use the [service runbook](../../ai-mcp/README.md#week-5-real-demand) from a
+clean checkout. Run both `node scripts/compose-smoke.mjs` and
+`node scripts/compose-smoke.mjs --real`. Each command owns its Docker project
+and removes only that project's volumes. Retain the ignored output directories.
+
+| Step | Required evidence |
+| --- | --- |
+| Register four vehicles and run the simulator | SSE updates the markers, battery and indicators. The browser reconnects and finds a fifth vehicle registered offline. |
+| Stop fleet with an active trip, publish duplicate and out-of-order telemetry, then recreate fleet | The consumer catches up to the latest measurement. The frozen staging circle matches 48.25, 16.42 and 300 m. |
+| Backfill and finish the spanning trip | Four prior-hour and one six-day completion count. The eight-day trip stays excluded. Verify the spanning and live trips, including retry and repeated return. |
+| Refuse starts and repeat backfill | Busy and low-battery requests each produce one UNSERVED outcome. Temporarily lower an available vehicle's battery in the fixture, then restore it. Compare all nine identities, timestamps, zones and outcomes to Kafka and the MCP projection. |
+| Redeliver one record and rebuild offline | Ten deliveries still represent nine observations. Check every hourly bucket, including empty buckets, before and after rebuild. |
+| Review two mock proposals | Verify the four south requests, redistribution, snapshot, run, correlation and output hash. Approve once. Stop Kafka and reject another proposal, observe pending delivery, restore Kafka and verify confirmation. Compare fleet snapshots around each decision and match the lifecycle by event ID. |
+| Exercise route telemetry and malformed input | Observe successive route points and the success counter. After replay, stop the strict MCP writer and verify fleet sends malformed telemetry to its dead-letter topic. |
+
+For local Maven verification on Docker 29 use
+`$env:JAVA_TOOL_OPTIONS='-Dapi.version=1.44'` in the verification shell,
+matching CI. Run `mvn -B -f <service>/pom.xml verify` for fleet, location
+and telemetry. Keep shared activation and any paid provider trial separate.

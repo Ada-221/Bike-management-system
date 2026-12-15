@@ -1,0 +1,39 @@
+# Merge with the root compose.yaml under a dedicated project. Never share REAL volumes.
+name: week5-synthetic-trial
+services:
+  postgres:
+    ports: !reset []
+  location-service:
+    ports: !reset []
+  fleet-management-service:
+    ports: !reset []
+    environment:
+      FLEET_DEMAND_ENABLED: "false"
+  kafka:
+    ports: !reset []
+  kafka-topics:
+    environment:
+      MCP_WEEK4_TOPICS: "true"
+  ai-mcp-schema-viewer:
+    ports: !reset []
+  operator-dashboard:
+    ports: !override ["127.0.0.1::80"]
+  telemetry:
+    environment:
+      TELEMETRY_SYNTHETIC_DEMAND_ENABLED: "true"
+      TELEMETRY_SYNTHETIC_DEMAND_SEED_PRIOR_HOUR: "true"
+      TELEMETRY_SIMULATOR_ENABLED: "false"
+  ai-mcp-service:
+    ports: !override ["127.0.0.1::8083"]
+    environment:
+      MCP_KAFKA_BROKERS: kafka:9092
+      MCP_BACKEND_EVENT_CONTRACT: fleet-week3-v1
+      MCP_DEMAND_SOURCE: SYNTHETIC
+      MCP_STAGING_AREA: area_staging
+      MCP_AREA_ZONE_MAP_JSON: '{"area_center":"zone_001","area_south":"zone_002","area_staging":"zone_stage"}'
+      MCP_AREA_CAPACITY_JSON: '{"area_center":10,"area_south":10,"area_staging":4}'
+      MCP_LLM_ENABLED: ${MCP_LLM_ENABLED:-false}
+      MCP_LLM_SYNTHETIC_EVIDENCE_APPROVED: ${MCP_LLM_SYNTHETIC_EVIDENCE_APPROVED:-false}
+      MCP_LLM_TIMEOUT_MS: "10000"
+      MCP_NIGHTLY_MODE: MOCK
+      MCP_NIGHTLY_LLM_ENABLED: "false"

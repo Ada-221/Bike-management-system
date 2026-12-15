@@ -1,4 +1,4 @@
-# AI/MCP service — Week 4
+# AI/MCP service — Week 5
 
 Node 22.12+ service with KafkaJS, a JSON event projection, frozen v1 MCP tools
 and a deterministic mock planner with optional LLM selection. Tools query only the projection. There is no
@@ -9,7 +9,7 @@ runtime dependency on the backend API or fleet database and no REST fallback.
 `MCP_BACKEND_EVENT_CONTRACT=fleet-week3-v1` in an isolated demo or after the
 affected owners review the contract. The Compose smoke opts in automatically.
 
-## Week 4 activation
+## Planner activation
 
 Set `MCP_WEEK4_TOPICS=true` to provision `fleet.demand` and `fleet.proposal`. Set
 `MCP_DEMAND_SOURCE=SYNTHETIC` or `REAL` to enable the planner and the audit
@@ -27,7 +27,7 @@ demand plus outside-area demand at the hour boundary. The isolated smoke seeds
 the prior hour through this same publisher so it can run at any time of day.
 
 Owner handoffs, event contracts and shared activation status are tracked in
-[Week 4 dependencies](../docs/ai-mcp/week-4-dependencies.md).
+[Integration dependencies](../docs/ai-mcp/week-4-dependencies.md).
 
 ## Startup
 
@@ -196,3 +196,108 @@ See the [Week 5 acceptance runbook](../docs/ai-mcp/week-5-acceptance.md).
 The old `scripts/backend-smoke.mjs` is historical Week 2 coverage, not the active
 acceptance path. See [plan](../docs/ai-mcp/week-3-implementation-plan.md) and
 [Week 3 evidence](../docs/ai-mcp/week-3-verification.md).
+
+## Week 5 real demand
+
+From the repository root, install the dashboard dependencies and run the
+combined checkout. Use Docker Compose 2.24.4 or newer for port overrides.
+Chrome users can set `$env:PLAYWRIGHT_CHANNEL='chrome'` instead of installing
+Playwright Chromium.
+
+```powershell
+npm.cmd ci --prefix operator-dashboard
+npm.cmd --prefix operator-dashboard exec -- playwright install chromium
+node scripts/compose-smoke.mjs --real
+```
+
+The runner uses a fresh project, a random loopback dashboard port and private
+volumes. It records logs, SQL results, Kafka payloads and screenshots in
+`build/week5-real-*` before removing that project's containers and volumes.
+Run the SQL fixtures only through this isolated harness.
+
+For a separate deployment, start location-service first. Check that the location
+database has center and south, then insert the staging circle before the first
+demand-enabled fleet startup. The harness does this automatically.
+
+```sql
+INSERT INTO zones (id, name, center_latitude, center_longitude, radius_meters)
+VALUES ('zone_stage', 'Staging', 48.25, 16.42, 300);
+```
+
+Use these Compose settings at cutover. Enable topic creation before starting
+the producers and restart the fleet service with the new flag.
+
+```dotenv
+FLEET_DEMAND_ENABLED=true
+MCP_WEEK4_TOPICS=true
+MCP_BACKEND_EVENT_CONTRACT=fleet-week3-v1
+MCP_DEMAND_SOURCE=REAL
+MCP_AREA_ZONE_MAP_JSON={"area_center":"zone_001","area_south":"zone_002","area_staging":"zone_stage"}
+MCP_AREA_CAPACITY_JSON={"area_center":10,"area_south":10,"area_staging":4}
+MCP_STAGING_AREA=area_staging
+MCP_NIGHTLY_MODE=MOCK
+MCP_NIGHTLY_LLM_ENABLED=false
+MCP_LLM_ENABLED=false
+TELEMETRY_SYNTHETIC_DEMAND_ENABLED=false
+```
+
+If demand looks empty, check `demand_cutover.zone_snapshot`, `backfill_done_at`,
+`demand_observations`, the fleet outbox and MCP readiness in that order.
+Changing location data after cutover cannot repair an already frozen snapshot.
+Use a fresh isolated project for a corrected rehearsal. Wait for zones to load
+before testing refusals because declined starts have no rental history to backfill.
+A current-hour trip contributes to planning only after the next UTC boundary.
+
+### Optional manual model trial
+
+Use a separate project with synthetic fleet fixtures, its own broker and state,
+the same area settings, `FLEET_DEMAND_ENABLED=false`, and the telemetry profile.
+After approval of the provider, evidence and costs, configure the following
+locally. Inject the API key from a local secret store and keep it out of Git and
+evidence logs.
+
+```dotenv
+TELEMETRY_SYNTHETIC_DEMAND_ENABLED=true
+MCP_DEMAND_SOURCE=SYNTHETIC
+MCP_LLM_ENABLED=true
+MCP_LLM_SYNTHETIC_EVIDENCE_APPROVED=true
+MCP_LLM_BASE_URL=<provider HTTPS API base>
+MCP_LLM_MODEL=<model identifier>
+MCP_LLM_API_KEY=<local secret>
+MCP_LLM_TIMEOUT_MS=10000
+MCP_NIGHTLY_MODE=MOCK
+MCP_NIGHTLY_LLM_ENABLED=false
+```
+
+The [trial override](compose.synthetic-trial.yaml) isolates storage and Kafka,
+publishes the dashboard and MCP on random loopback ports and seeds the previous
+UTC hour. The base Compose file reads the provider settings from the environment.
+With no opt-in flags the trial uses MOCK. From the repository root in PowerShell,
+use a new project for each trial and keep the same arguments for its lifetime.
+
+```powershell
+$trial = @('compose','-p',"week5-synthetic-$([guid]::NewGuid().ToString('N'))",
+  '--env-file','.env.example','-f','compose.yaml','-f','ai-mcp/compose.synthetic-trial.yaml',
+  '--profile','telemetry')
+docker @trial up --build -d --wait
+docker @trial port operator-dashboard 80
+docker @trial port ai-mcp-service 8083
+```
+
+Register synthetic vehicles via the dashboard's fleet API proxy. Use the MCP
+port for planner requests. Stop the trial with `docker @trial down` when finished.
+
+```powershell
+$proxy = docker @trial port operator-dashboard 80
+foreach ($battery in 25,75,82,92) {
+  $vehicle = @{label="Trial-$battery";type='E_BIKE';batteryPercent=$battery;
+    latitude=48.2102;longitude=16.3598} | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://$proxy/api/v1/vehicles" -ContentType application/json -Body $vehicle
+}
+```
+
+Once a complete synthetic hour is available, POST `{"mode":"LLM"}` to
+`/api/v1/planner/runs` with a fresh `Idempotency-Key`. The dashboard requests
+MOCK. Check model ID, rationale, validation, advisory status and provider
+timeout/error recovery before the Week 6 freeze. REAL deployments reject LLM
+enablement. The external trial is optional and excluded from Week 5 checks.

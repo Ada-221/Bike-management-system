@@ -2,7 +2,7 @@
 
 ## Configuration
 
-Use Node 22 and Docker Compose v2. Run the isolated smoke from the repository
+Use Node 22.12+ and Docker Compose 2.24.4+. Run the isolated smoke from the repository
 root with `node scripts/compose-smoke.mjs`. It reads `.env.example`, assigns a
 fresh Compose project and volumes, seeds a dedicated staging zone, and removes
 its containers and volumes on exit. It enables `MCP_WEEK4_TOPICS=true`,
@@ -14,8 +14,7 @@ For shared staging, use the approved `MCP_AREA_ZONE_MAP_JSON` and
 `MCP_STAGING_AREA`. Set `MCP_KAFKA_BROKERS` and a dedicated
 `MCP_KAFKA_GROUP_ID`. Retain the full history of the projection topics,
 `fleet.demand`, and `fleet.proposal`. Select a single demand source per
-deployment. Use `REAL` after the backend producer and staging geometry have
-passed the handoff checks.
+deployment. Confirm staging geometry before enabling `REAL` in a shared environment.
 
 ## Deterministic evaluation
 
@@ -47,24 +46,71 @@ time. Lifecycle consumers deduplicate by event ID.
 Restart the service against its existing state volume. If replay is required,
 stop the writer, back up its state, and follow the offline rebuild procedure.
 Verify readiness, demand and fleet results, proposal details, and audit status
-after recovery. The smoke checks these conditions with the fleet backend
-stopped during offline replay. [AI/MCP service runbook](../../ai-mcp/README.md#offline-rebuild)
+after recovery. The synthetic smoke stops the fleet backend during offline replay.
+The REAL smoke stops route publication and the MCP writer before rebuilding. [AI/MCP service runbook](../../ai-mcp/README.md#offline-rebuild)
 
-## Verification record
+## Verification record, 15 December 2026
 
-The test candidate used base commit `c2106f642d4e25c49634546907861cf58a15238b`,
-the local Week 4 candidate, and the telemetry changes from
-`44f4f765562eb8ce1200e0f8da065d039c9e78b1`. The Week 4 and Week 5 changes were
-tested together in the working tree.
+Local `integration/week-5` starts at `integration/week-4` (`9192a5a`).
+It includes backend `61a2534`, telemetry `7166c1d`, dashboard `829eac9`
+and the existing rider and AI/MCP implementations. The combined merge is
+`7a12c5c`. The acceptance harness is `0c370cd`. No shared deployment or
+external model was used.
 
-| Demand source or surface | Result |
-| --- | --- |
-| Synthetic fixtures | All 11 scenarios passed with 10 byte-identical runs each and 13 expected rejections across stale-plan runs and invalid requests. All 41 AI/MCP tests and the contract check passed. A clean Node 22 container with networking disabled produced the same report as the host. Swapping two expected results in a scratch copy failed the tool-result accuracy gate and exited with status 1. |
-| Synthetic producer and Compose | Passed real fleet and telemetry ingestion, out-of-order battery selection, duplicate replay, removal of a faulted candidate, process restart, broker recovery, and offline rebuild. Isolated smoke logs are under `build/week5-smoke-*`. |
-| Proposal REST and Kafka | Approved and rejected proposals left fleet state unchanged. The rejection became confirmed after broker recovery. Kafka contained the creation and terminal events for both decisions, with matching proposal, run, and correlation IDs. |
-| Real demand | Pending Person 1. Component tests cover request-time boundaries, source isolation, and observation deduplication. Verify the staging geometry, refusal and completion publication, seven-day backfill counts, and a live completion of a pre-cutover request with the actual producer. |
-| Dashboard review | Pending Person 3. Verify explicit approval and rejection, expiry and evidence age, and the pending-to-confirmed transition through the dashboard. The synthetic smoke covers dashboard fleet reads and the MCP review API. |
+| Check | Local result | Evidence under `build/` |
+| --- | --- | --- |
+| AI/MCP | 43/43 passed, including published examples and four invalid fixtures. Syntax checks passed. | `mcp-tests.log`, `contracts.log` |
+| Synthetic evaluation | 11 scenarios, 10 repetitions each, 110/110 reproducible. All gates passed. | `week5-evaluation.json` and [metrics](evaluation-criteria.md#week-5-measurements) |
+| Java verification | Fleet 87 unit and 96 integration, location 21 unit and 28 integration, telemetry 29 tests. No failures or skips. | `fleet-management-service-docker.log`, `location-service-docker.log`, `telemetry-ingestion-service-verify.log` |
+| Dashboard | Production build and 54/54 browser tests passed with Chrome. The combined live test also passed. | `dashboard-build.log`, `dashboard-tests.log`, live browser folder below |
+| Synthetic Docker | Passed fault, return, replay, restart, broker recovery, audit and offline rebuild. | `week5-smoke-1797354805309-22792/` |
+| REAL Docker | Passed cutover, demand reconciliation, browser decisions, route metrics, offline replay and fleet dead-letter delivery. | `week5-real-1797354802961-16028/` |
 
-No critical or high-severity defect was observed in the executed checks.
-Full Week 5 acceptance stays open until both handoffs pass in the target
-environment. [Week 4 dependency record](week-4-dependencies.md)
+Run `node scripts/compose-smoke.mjs --real` or the dashboard's
+`npm run test:week5-live` after the [browser setup](../../ai-mcp/README.md#week-5-real-demand).
+The REAL project's `workflow.log` records the SQL checks, simulator, Kafka
+events and MCP totals. See `browser/` for the map, both evidence panels,
+approval, offline recovery, pending delivery and confirmed rejection. Numbered
+logs cover Compose startup, rebuild, replay, dead-letter consumption and teardown.
+
+### Observations and decisions
+
+The location database contained the agreed 300 m circle at 48.25, 16.42
+before fleet froze the zone snapshot. Center and south each had capacity 10,
+staging 4. Four previous-hour south trips and one six-day trip qualified for
+backfill. An eight-day trip did not. A trip spanning cutover and a live trip
+brought the total to seven completions. Two refused starts brought demand to
+nine observations, four in center and five in south. Retries and a second
+backfill preserved identities. The tenth Kafka delivery repeated the first
+record. MCP retained nine observations through offline replay.
+
+The dashboard showed four prior-hour south requests and a redistribution
+action. Both mock proposals had matching trace identifiers. Approval and
+rejection left the fleet unchanged. The rejection remained pending during
+the Kafka outage and became confirmed after restart. Each proposal had one
+creation and one terminal event after deduplication by event ID. The fleet
+consumer caught up after downtime, retained 73% after late readings and
+processed route updates. The route success counter reached two.
+
+In the recorded REAL run, `proposal_c7931f0f3efe65ca39ea0e13` was approved
+and `proposal_e753826767ff4bb59998699b` was rejected. Search those IDs in
+`workflow.log` to match the browser screenshots with the Kafka lifecycle.
+See `build/week5-defect-resolutions.md` for the local investigation notes.
+
+### Resolutions and limits
+
+- Docker 29 rejected the default Testcontainers client. The CI setting
+  `JAVA_TOOL_OPTIONS=-Dapi.version=1.44` fixed local verification.
+- The first live fixture used keys shorter than eight characters. The API
+  correctly rejected them. The updated fixture uses a Week 5 prefix.
+- Normal registration marks depleted vehicles unavailable. To exercise
+  `BATTERY_TOO_LOW`, the test temporarily lowers the battery of an available
+  fixture in the isolated database and restores it after the API calls.
+- The malformed record check covers fleet's dead-letter topic after replay.
+  MCP intentionally fails closed on invalid supported events. Location has
+  no approved dead-letter policy. Automatic repair of corrupt shared history,
+  production retention and shared activation remain unverified.
+- No unresolved critical or high-severity defect was observed in the executed
+  scenarios. The separate synthetic trial override passed Compose configuration validation.
+  External model selection was tested with stubs only. A paid trial
+  requires separate approval. See [integration dependencies](week-4-dependencies.md).
