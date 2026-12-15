@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { createServer } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const project = `frontend-week4-${Date.now()}-${process.pid}`;
+const milestone = process.argv.includes("--week5") ? "week5" : "week4";
+const project = `frontend-${milestone}-${Date.now()}-${process.pid}`;
 const evidence = path.join(root, "test-results", project);
 mkdirSync(evidence, { recursive: true });
 const pins = {

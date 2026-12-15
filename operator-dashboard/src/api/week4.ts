@@ -226,15 +226,30 @@ export async function request<T>(
       },
     });
     const body: unknown = await response.json().catch(() => null);
-    if (!response.ok)
+    if (!response.ok) {
+      const code = object(body) && text(body.code) ? body.code : "HTTP_ERROR";
+      const messages: Record<string, string> = {
+        PROPOSAL_EXPIRED:
+          "This proposal has expired. Reload its recorded state; rejection is still available.",
+        PROPOSAL_ALREADY_DECIDED:
+          "Another decision is already recorded. Reload to see the final outcome.",
+        PLANNER_DISABLED:
+          "The planner is not enabled in this service configuration.",
+        IDEMPOTENCY_CONFLICT:
+          "This request key is already associated with a different planner request.",
+        INVALID_ARGUMENT:
+          "The service could not accept these values. Check the operator ID and comment.",
+        NOT_FOUND: "This resource is no longer available. Reload the list.",
+      };
       throw new FleetApiError(
-        "The service could not complete this request.",
-        object(body) && text(body.code) ? body.code : "HTTP_ERROR",
+        messages[code] ?? "The service could not complete this request.",
+        code,
         response.status,
         object(body) && text(body.correlationId)
           ? body.correlationId
           : undefined,
       );
+    }
     if (!validate(body))
       throw new FleetApiError(
         "The service returned an unexpected response. Decisions are unavailable.",

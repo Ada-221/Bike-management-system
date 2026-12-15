@@ -18,6 +18,10 @@ export function ResourceNotice({
       <div className="resource-state resource-error" role="alert">
         <h3>Could not load {name}</h3>
         <p>{error.message}</p>
+        <p className="error-reference">
+          Code: {error.code}
+          {error.correlationId ? ` · Reference: ${error.correlationId}` : ""}
+        </p>
         {hasData && (
           <p>
             <strong>
@@ -32,7 +36,7 @@ export function ResourceNotice({
     );
   if (loading)
     return (
-      <p className="resource-state" role="status">
+      <p className="resource-state" role={hasData ? undefined : "status"}>
         {hasData ? "Refreshing" : "Loading"} {name}…
       </p>
     );

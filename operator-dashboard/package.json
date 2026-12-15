@@ -14,6 +14,7 @@
     "test": "playwright test",
     "test:live": "node scripts/live-smoke.mjs",
     "test:week4-live": "node scripts/week4-smoke.mjs",
+    "test:week5-live": "node scripts/week4-smoke.mjs --week5",
     "format:check": "prettier --check .",
     "format": "prettier --write ."
   },

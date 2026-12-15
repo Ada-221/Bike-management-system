@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import type { Vehicle, Zone } from "../contracts/fleet";
@@ -31,13 +31,27 @@ export function FleetMap({
   );
   const fitted = useRef(false);
   const bounds = useRef<L.LatLngBounds | null>(null);
+  const tiles = useRef<L.TileLayer | null>(null);
+  const [tileError, setTileError] = useState(false);
+  const popupContent = useRef<(id: string) => HTMLElement>(() =>
+    document.createElement("div"),
+  );
   useEffect(() => {
-    const instance = L.map(element.current!).setView([48.2082, 16.3738], 12);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution:
-        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-    }).addTo(instance);
+    // Avoid a pending zoom-transition callback running after navigation removes
+    // the map. This also keeps fit-to-fleet predictable during live updates.
+    const instance = L.map(element.current!, { zoomAnimation: false }).setView(
+      [48.2082, 16.3738],
+      12,
+    );
+    tiles.current = L.tileLayer(
+      "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {
+        maxZoom: 19,
+        attribution:
+          '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      },
+    ).addTo(instance);
+    tiles.current.on("tileerror", () => setTileError(true));
     map.current = instance;
     layer.current = L.layerGroup().addTo(instance);
     zoneLayer.current = L.layerGroup().addTo(instance);
@@ -45,6 +59,7 @@ export function FleetMap({
     observer.observe(element.current!);
     return () => {
       observer.disconnect();
+      tiles.current?.off("tileerror");
       instance.remove();
       map.current = null;
       fitted.current = false;
@@ -73,6 +88,50 @@ export function FleetMap({
     const points: L.LatLngTuple[] = [];
     const visible = new Set<string>();
     const positions = new Map(locations.map((p) => [p.vehicleId, p]));
+    const positionOf = (v: Vehicle): L.LatLngTuple | null => {
+      const location = positions.get(v.id);
+      return location
+        ? [location.latitude, location.longitude]
+        : demo
+          ? [v.latitude, v.longitude]
+          : null;
+    };
+    popupContent.current = (id) => {
+      const popup = document.createElement("div");
+      const vehicle = vehicles.find((v) => v.id === id);
+      if (!vehicle || !map.current) return popup;
+      const center = positionOf(vehicle);
+      if (!center) return popup;
+      const heading = document.createElement("strong");
+      heading.textContent = `${vehicle.label} · ${vehicle.batteryPercent}% · ${vehicle.status.replaceAll("_", " ")}`;
+      popup.append(heading);
+      const location = positions.get(id);
+      if (location) {
+        const time = document.createElement("p");
+        time.textContent = `Position measured ${new Date(location.measuredAt).toLocaleString()} (${location.source})`;
+        popup.append(time);
+      }
+      const point = map.current.latLngToContainerPoint(center);
+      const nearby = vehicles.filter((v) => {
+        const p = positionOf(v);
+        return (
+          p && map.current!.latLngToContainerPoint(p).distanceTo(point) <= 18
+        );
+      });
+      if (nearby.length > 1) {
+        const note = document.createElement("p");
+        note.textContent = `${nearby.length} vehicles overlap at this zoom. Select a vehicle:`;
+        popup.append(note);
+      }
+      for (const candidate of nearby) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `Inspect ${candidate.label}`;
+        button.onclick = () => onSelect(candidate.id);
+        popup.append(button, document.createElement("br"));
+      }
+      return popup;
+    };
     for (const vehicle of vehicles) {
       const position = positions.get(vehicle.id);
       if (!position && !demo) continue;
@@ -104,24 +163,13 @@ export function FleetMap({
       marker.setLatLng(point).setStyle({ fillColor: colors[vehicle.status] });
       const tooltip = document.createElement("span");
       tooltip.textContent = label;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = `Inspect ${vehicle.label}`;
-      button.onclick = () => onSelect(vehicle.id);
-      const popup = document.createElement("div");
-      popup.append(tooltip, document.createElement("br"), button);
-      if (position) {
-        const measured = document.createElement("p");
-        measured.textContent = `Position measured ${new Date(position.measuredAt).toLocaleString()} (${position.source})`;
-        popup.append(measured);
-      }
       if (existing) {
         marker.setTooltipContent(tooltip.cloneNode(true) as HTMLElement);
-        marker.setPopupContent(popup);
+        marker.bindPopup(() => popupContent.current(vehicle.id));
       } else {
         marker
           .bindTooltip(tooltip.cloneNode(true) as HTMLElement)
-          .bindPopup(popup);
+          .bindPopup(() => popupContent.current(vehicle.id));
       }
       const node = marker.getElement();
       node?.setAttribute("tabindex", "0");
@@ -164,6 +212,13 @@ export function FleetMap({
         </div>
         <button
           className="action-button secondary-button"
+          disabled={
+            vehicles.length === 0 ||
+            (!demo &&
+              !locations.some((p) =>
+                vehicles.some((v) => v.id === p.vehicleId),
+              ))
+          }
           onClick={() => {
             if (bounds.current)
               map.current?.fitBounds(bounds.current, {
@@ -181,6 +236,23 @@ export function FleetMap({
         role="region"
         aria-label="Interactive fleet map"
       />
+      {tileError && (
+        <div className="map-tile-notice" role="note">
+          <p>
+            Some background map tiles could not load. Vehicle positions and the
+            table remain available.
+          </p>
+          <button
+            className="action-button secondary-button"
+            onClick={() => {
+              setTileError(false);
+              tiles.current?.redraw();
+            }}
+          >
+            Retry background map
+          </button>
+        </div>
+      )}
       <p className="map-footer">
         {positioned} of {vehicles.length} loaded matching vehicles positioned.
         Available: green · On a ride: blue · Maintenance: orange. Select a
