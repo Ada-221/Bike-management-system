@@ -7,7 +7,7 @@ import java.util.Map;
 
 public record FleetEvent(String eventId, String eventType, String schemaVersion, String vehicleId,
                          Instant publishedAt, String correlationId, String producer, long stateRevision,
-                         Map<String, Object> payload) {
+                         Map<String, Object> payload) implements OutboxRecord {
 
     public static FleetEvent from(String id, String type, Vehicle vehicle, Instant timestamp,
                                   String correlation, Map<String, Object> details) {

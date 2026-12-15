@@ -4,6 +4,7 @@ package com.cebp.fleet.common;
 public enum ErrorCode {
     VALIDATION_ERROR,
     MISSING_IDEMPOTENCY_KEY,
+    UNAUTHORIZED,
     NOT_FOUND,
     VEHICLE_NOT_AVAILABLE,
     BATTERY_TOO_LOW,

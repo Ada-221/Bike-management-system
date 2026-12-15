@@ -2,7 +2,6 @@ package com.cebp.fleet.vehicle;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyDouble;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,8 +67,6 @@ class VehicleServiceNearbyTest {
 
         assertThat(result).extracting(n -> n.vehicle().getId()).containsExactly("veh_a", "veh_b");
         assertThat(result).extracting(VehicleService.Nearby::distanceMeters).containsExactly(10.0, 40.0);
-        verify(vehicles, never()).findByStatusAndBatteryPercentGreaterThanEqualAndLatitudeBetweenAndLongitudeBetween(
-                org.mockito.ArgumentMatchers.any(), anyInt(), anyDouble(), anyDouble(), anyDouble(), anyDouble());
     }
 
     @Test
@@ -82,6 +79,21 @@ class VehicleServiceNearbyTest {
 
         assertThat(service.nearby(48.21, 16.36, null, 50, 1)).extracting(n -> n.vehicle().getId())
                 .containsExactly("veh_b");
+    }
+
+    @Test
+    void aVehicleLocationServiceHasNotSeenYetIsStillListedOnce() {
+        Vehicle known = vehicle("veh_a", 70, VehicleStatus.AVAILABLE);
+        Vehicle fresh = vehicle("veh_new", 80, VehicleStatus.AVAILABLE);
+        when(location.nearby(48.21, 16.36, 1000, 500))
+                .thenReturn(Optional.of(List.of(new NearbyCandidate("veh_a", 10))));
+        when(vehicles.findAllById(List.of("veh_a"))).thenReturn(List.of(known));
+        when(vehicles.findByStatusAndBatteryPercentGreaterThanEqualAndLatitudeBetweenAndLongitudeBetween(
+                org.mockito.ArgumentMatchers.eq(VehicleStatus.AVAILABLE), org.mockito.ArgumentMatchers.eq(20),
+                anyDouble(), anyDouble(), anyDouble(), anyDouble())).thenReturn(List.of(known, fresh));
+
+        assertThat(service.nearby(48.21, 16.36, null, null, null)).extracting(n -> n.vehicle().getId())
+                .containsExactly("veh_new", "veh_a");
     }
 
     @Test

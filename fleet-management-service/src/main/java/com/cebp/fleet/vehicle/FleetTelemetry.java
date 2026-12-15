@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
@@ -32,6 +33,8 @@ public class FleetTelemetry {
     private static final String LOCATION = "VehicleLocationUpdated";
     private static final String FAULT = "VehicleFaultReported";
     private static final Set<String> SUPPORTED = Set.of(BATTERY, LOCATION, FAULT);
+    /** A reading stamped further ahead of the clock than this is skipped: its timestamp is wrong. */
+    private static final Duration MAX_FUTURE_SKEW = Duration.ofMinutes(5);
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
@@ -65,8 +68,8 @@ public class FleetTelemetry {
         String id = requiredText(event, "eventId");
         String vehicleId = requiredText(event, "vehicleId");
         String correlationId = requiredText(event, "correlationId");
-        if (!id.matches("^evt_[A-Za-z0-9][A-Za-z0-9_-]{2,35}$")
-                || !vehicleId.matches("^veh_[A-Za-z0-9][A-Za-z0-9_-]{2,35}$") || !vehicleId.equals(key)
+        if (!id.matches("^evt_[A-Za-z0-9_-]+$")
+                || !vehicleId.matches("^veh_[A-Za-z0-9_-]+$") || !vehicleId.equals(key)
                 || !"telemetry-ingestion-service".equals(event.path("producer").textValue())
                 || !"1.0".equals(event.path("schemaVersion").textValue())) {
             throw new IllegalArgumentException("Invalid telemetry envelope or vehicle key for " + id);
@@ -75,6 +78,14 @@ public class FleetTelemetry {
         MeasurementOrder order = new MeasurementOrder(timestamp(event, "measuredAt"), timestamp(event, "publishedAt"), id);
         JsonNode payload = event.path("payload");
         validatePayload(type, payload);
+        // Skipped, not thrown: a throw would block the partition, and a far-future timestamp would make every later
+        // real reading look stale. Not recorded in processed_events, so a corrected re-send is still applied.
+        Instant limit = clock.instant().plus(MAX_FUTURE_SKEW);
+        if (order.measuredAt().isAfter(limit) || order.publishedAt().isAfter(limit)) {
+            log.warn("Skipped telemetry {} for {}: timestamp is more than {} ahead of the clock",
+                    id, vehicleId, MAX_FUTURE_SKEW);
+            return;
+        }
 
         String fingerprint = fingerprint(value);
         // Cheap replay check first: an already-applied event never needs the vehicle row.

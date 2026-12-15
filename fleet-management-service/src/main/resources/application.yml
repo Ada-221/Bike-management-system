@@ -43,10 +43,15 @@ logging:
 fleet:
   kafka:
     enabled: ${FLEET_KAFKA_ENABLED:false}
-    # DRAFT policy (integration-review.md): invalid fleet.vehicle records go to fleet.vehicle.DLT instead of
-    # blocking the partition. Off = old behavior (retry every failure forever).
-    dead-letter-enabled: ${FLEET_KAFKA_DEAD_LETTER_ENABLED:false}
+    # Invalid fleet.vehicle records go to fleet.vehicle.DLT instead of blocking the partition (approved for Week 5).
+    # Off = old behavior (retry every failure forever). Unknown-vehicle and transient failures are always retried.
+    dead-letter-enabled: ${FLEET_KAFKA_DEAD_LETTER_ENABLED:true}
     retry-interval-ms: 5000
+  # Optional shared operator key (X-Operator-Key on operator writes). Blank = off. Never commit a value.
+  operator-api-key: ${FLEET_OPERATOR_API_KEY:}
+  demand:
+    # REAL demand observations on fleet.demand. Off by default; needs fleet.kafka.enabled too.
+    enabled: ${FLEET_DEMAND_ENABLED:false}
   min-rentable-battery-percent: 20
   low-battery-resolve-percent: 50
   nearby-default-radius-meters: 1000

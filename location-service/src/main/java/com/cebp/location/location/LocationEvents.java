@@ -7,11 +7,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.HexFormat;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +26,9 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class LocationEvents {
+    private static final Logger log = LoggerFactory.getLogger(LocationEvents.class);
+    /** A telemetry reading stamped further ahead of the clock than this is skipped (see FleetTelemetry). */
+    private static final Duration MAX_FUTURE_SKEW = Duration.ofMinutes(5);
     private static final String REGISTERED = "VehicleRegistered";
     private static final String LOCATION = "VehicleLocationUpdated";
     private static final String RENTAL_ENDED = "RentalEnded";
@@ -56,8 +62,8 @@ public class LocationEvents {
         String vehicleId = requiredText(event, "vehicleId");
         requiredText(event, "correlationId");
         String expectedProducer = LOCATION.equals(type) ? TELEMETRY_PRODUCER : FLEET_PRODUCER;
-        if (event.size() != 9 || !id.matches("^evt_[A-Za-z0-9][A-Za-z0-9_-]{2,35}$")
-                || !vehicleId.matches("^veh_[A-Za-z0-9][A-Za-z0-9_-]{2,35}$") || !vehicleId.equals(key)
+        if (event.size() != 9 || !id.matches("^evt_[A-Za-z0-9_-]+$")
+                || !vehicleId.matches("^veh_[A-Za-z0-9_-]+$") || !vehicleId.equals(key)
                 || !expectedProducer.equals(event.path("producer").textValue())
                 || !"1.0".equals(event.path("schemaVersion").textValue())) {
             throw new IllegalArgumentException("Invalid event envelope or vehicle key for " + id);
@@ -74,6 +80,16 @@ public class LocationEvents {
             case RENTAL_ENDED -> rentalEnd(payload, publishedAt, id);
             default -> registration(payload, id);
         };
+
+        // Telemetry stamped too far ahead is skipped, not thrown, so one bad clock cannot block the partition.
+        if (LOCATION.equals(type)) {
+            Instant limit = clock.instant().plus(MAX_FUTURE_SKEW);
+            if (publishedAt.isAfter(limit) || reading.order().measuredAt().isAfter(limit)) {
+                log.warn("Skipped location event {} for {}: timestamp is more than {} ahead of the clock",
+                        id, vehicleId, MAX_FUTURE_SKEW);
+                return;
+            }
+        }
 
         String fingerprint = fingerprint(value);
         if (isDuplicate(id, fingerprint)) return;

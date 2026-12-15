@@ -19,8 +19,10 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
@@ -139,23 +141,34 @@ public class VehicleService {
         int effectiveLimit = fleet.limit(limit);
         int threshold = minBattery == null ? props.minRentableBatteryPercent()
                 : Math.max(minBattery, props.minRentableBatteryPercent());
-        // Preferred path: location-service finds the candidates (positions are eventually consistent). Fleet then
+        // location-service finds candidates (positions are eventually consistent). Fleet then
         // re-reads every candidate from ITS OWN database and keeps only vehicles that are rentable right now, so a
         // vehicle that was just rented, sent to maintenance or drained is never returned; only its position may lag.
-        // If location-service is disabled or unavailable, the local bounding-box search below answers instead.
+        // The local bounding-box search adds anything it has missed, and answers alone if it is unavailable.
         Optional<List<NearbyCandidate>> remote = location == null ? Optional.empty()
                 : location.nearby(lat, lon, radius, props.listMaxLimit());
-        if (remote.isPresent()) return rentable(remote.get(), threshold, effectiveLimit);
         double latitudeDelta = Geo.latitudeDelta(radius);
-        return candidates(lat, lon, radius, threshold, latitudeDelta).stream()
+        List<Nearby> local = candidates(lat, lon, radius, threshold, latitudeDelta).stream()
                 .map(v -> new Nearby(v, Geo.distanceMeters(lat, lon, v.getLatitude(), v.getLongitude())))
                 .filter(candidate -> candidate.distanceMeters() <= radius)
-                .sorted(Comparator.comparingDouble(Nearby::distanceMeters)
-                        .thenComparing(candidate -> candidate.vehicle().getId()))
-                .limit(effectiveLimit).toList();
+                .toList();
+        if (remote.isEmpty()) return nearest(local.stream(), effectiveLimit);
+
+        // location-service follows Kafka, so it may not have heard of a vehicle that was just registered or
+        // returned. Fleet's own search fills that gap: a change made through this API is visible at once.
+        List<Nearby> found = rentable(remote.get(), threshold);
+        Set<String> known = found.stream().map(n -> n.vehicle().getId()).collect(Collectors.toSet());
+        return nearest(Stream.concat(found.stream(), local.stream().filter(n -> !known.contains(n.vehicle().getId()))),
+                effectiveLimit);
     }
 
-    private List<Nearby> rentable(List<NearbyCandidate> candidates, int threshold, int limit) {
+    private static List<Nearby> nearest(Stream<Nearby> found, int limit) {
+        return found.sorted(Comparator.comparingDouble(Nearby::distanceMeters)
+                        .thenComparing(candidate -> candidate.vehicle().getId()))
+                .limit(limit).toList();
+    }
+
+    private List<Nearby> rentable(List<NearbyCandidate> candidates, int threshold) {
         Map<String, Vehicle> byId = vehicles.findAllById(candidates.stream().map(NearbyCandidate::vehicleId).toList())
                 .stream().collect(Collectors.toMap(Vehicle::getId, Function.identity()));
         return candidates.stream()
@@ -163,9 +176,7 @@ public class VehicleService {
                 .filter(c -> byId.get(c.vehicleId()).getStatus() == VehicleStatus.AVAILABLE
                         && byId.get(c.vehicleId()).getBatteryPercent() >= threshold)
                 .map(c -> new Nearby(byId.get(c.vehicleId()), c.distanceMeters()))
-                .sorted(Comparator.comparingDouble(Nearby::distanceMeters)
-                        .thenComparing(candidate -> candidate.vehicle().getId()))
-                .limit(limit).toList();
+                .toList();
     }
 
     /** Cheap bounding-box pre-filter in the database; the exact haversine check happens afterwards. */

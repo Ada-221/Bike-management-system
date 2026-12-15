@@ -15,12 +15,11 @@ distance search. `fleet-management-service` still owns vehicles, status, battery
 
 ## Consistency
 
-`GET /vehicles/nearby` is **eventually consistent in position only**. location-service learns positions from
-Kafka, so for a short moment (normally well under a second, longer if Kafka or the consumer lags) it may place a
-vehicle where it was a moment ago. It can therefore briefly list or omit a vehicle compared with fleet's own
-latitude/longitude, and the distance shown is the location-service distance. Status and battery are never
-stale: a vehicle that was just rented, sent to maintenance or drained is filtered out by fleet's own database
-check, and `POST /rentals` re-validates availability under the vehicle row lock regardless of what nearby showed.
+`GET /vehicles/nearby` merges two sources. location-service learns positions from Kafka, so it can lag for a
+moment. Fleet therefore adds any vehicle that its own database places inside the radius and location-service did
+not return, so a newly registered or returned vehicle is listed at once. For a vehicle that location-service did
+return, the distance is location-service's and may be slightly old. Status and battery always come from fleet's
+database, and `POST /rentals` re-validates availability under the vehicle row lock.
 
 ## When location-service is unavailable (short timeout, then fallback)
 

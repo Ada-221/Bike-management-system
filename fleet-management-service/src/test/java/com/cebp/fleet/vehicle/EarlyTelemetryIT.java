@@ -68,6 +68,52 @@ class EarlyTelemetryIT extends AbstractPostgresIT {
         assertThat(batteryOf()).isEqualTo(70);
     }
 
+    @Test
+    void readingStampedFarAheadOfTheClockIsSkippedAndNotRecorded() throws Exception {
+        register();
+        Instant now = Instant.now();
+        String future = battery("evt_future_1", now.plusSeconds(3600), now, 40);
+
+        telemetry.consume(VEHICLE, future);   // returns normally: skipped, not a failure
+
+        assertThat(batteryOf()).isEqualTo(90);
+        assertThat(processedCount()).isZero();
+    }
+
+    @Test
+    void publishedAtFarAheadOfTheClockIsSkippedToo() throws Exception {
+        register();
+        Instant now = Instant.now();
+        String future = battery("evt_future_2", now, now.plusSeconds(3600), 40);
+
+        telemetry.consume(VEHICLE, future);
+
+        assertThat(batteryOf()).isEqualTo(90);
+        assertThat(processedCount()).isZero();
+    }
+
+    @Test
+    void realReadingsStillApplyAfterAFutureOneWasSkipped() throws Exception {
+        register();
+        Instant now = Instant.now();
+        telemetry.consume(VEHICLE, battery("evt_future_3", now.plusSeconds(3600), now, 40));
+
+        telemetry.consume(VEHICLE, battery("evt_real_1", now, now, 65));
+
+        assertThat(batteryOf()).isEqualTo(65);
+        assertThat(processedCount()).isEqualTo(1);
+    }
+
+    @Test
+    void readingWithinTheFiveMinuteToleranceIsApplied() throws Exception {
+        register();
+        Instant now = Instant.now();
+        telemetry.consume(VEHICLE, battery("evt_near_1", now.plusSeconds(240), now.plusSeconds(240), 55));
+
+        assertThat(batteryOf()).isEqualTo(55);
+        assertThat(processedCount()).isEqualTo(1);
+    }
+
     private void register() {
         jdbc.update("""
                 insert into vehicles (id, label, type, battery_percent, latitude, longitude)

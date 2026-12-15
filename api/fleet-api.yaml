@@ -309,7 +309,8 @@ paths:
 
         **Eventually consistent positions.** Candidates come from location-service (which follows Kafka),
         then every candidate is re-read from the fleet database and kept only if it is rentable *now*, so a
-        just-rented or drained vehicle is never returned. Only the position and the distance may lag by a
+        just-rented or drained vehicle is never returned. Fleet also searches its own database, so a newly
+        registered or returned vehicle is listed at once. For other vehicles the distance may lag by a
         moment. If location-service is unavailable, fleet answers from its own database. `POST /rentals`
         always validates availability against the fleet database.
       parameters:
@@ -529,6 +530,7 @@ paths:
           in: query
           schema:
             type: string
+            pattern: '^rider-[A-Za-z0-9_-]{1,60}$'
         - name: vehicleId
           in: query
           schema:
@@ -1335,6 +1337,8 @@ components:
           type: string
           minLength: 1
           maxLength: 64
+          # Rider IDs: "rider-" plus 1-60 letters, digits, "-" or "_" (approved Week 5 rule; clients send rider-demo-1, rider-<uuid>).
+          pattern: '^rider-[A-Za-z0-9_-]{1,60}$'
       example:
         vehicleId: veh_001
         riderId: rider-demo-2
